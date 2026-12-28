@@ -83,6 +83,9 @@
     <ClCompile Include="..\tests\lifo_tests.cpp">
       <Filter>tests</Filter>
     </ClCompile>
+    <ClCompile Include="..\tests\lifo_object_stack_tests.cpp">
+      <Filter>tests</Filter>
+    </ClCompile>
     <ClCompile Include="..\examples\lifo_examples.cpp">
       <Filter>examples</Filter>
     </ClCompile>
@@ -211,6 +214,9 @@
       <Filter>density</Filter>
     </ClInclude>
     <ClInclude Include="..\..\include\density\lifo.h">
+      <Filter>density</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\include\density\lifo_object_stack.h">
       <Filter>density</Filter>
     </ClInclude>
     <ClInclude Include="..\..\include\density\raw_atomic.h">

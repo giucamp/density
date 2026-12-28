@@ -87,6 +87,29 @@
 #define DENSITY_NO_INLINE
 #endif
 
+/** \def DENSITY_POISON_MEMORY(address, size) Tells the address sanitizer that a range of memory must not be accessed, until
+        DENSITY_UNPOISON_MEMORY is used on it. An access is reported as an error. It is used on the memory that is free
+        for the user, but that is still owned by the library.
+        Without the address sanitizer it does nothing, and the arguments are not evaluated.
+    \def DENSITY_UNPOISON_MEMORY(address, size) Tells the address sanitizer that a range of memory can be accessed again. */
+#if !defined(DENSITY_POISON_MEMORY) && !defined(DENSITY_UNPOISON_MEMORY)
+#if defined(__SANITIZE_ADDRESS__) // gcc and msvc
+#define DENSITY_ADDRESS_SANITIZER
+#elif defined(__has_feature) // clang
+#if __has_feature(address_sanitizer)
+#define DENSITY_ADDRESS_SANITIZER
+#endif
+#endif
+#if defined(DENSITY_ADDRESS_SANITIZER)
+#include <sanitizer/asan_interface.h>
+#define DENSITY_POISON_MEMORY(address, size) __asan_poison_memory_region((address), (size))
+#define DENSITY_UNPOISON_MEMORY(address, size) __asan_unpoison_memory_region((address), (size))
+#else
+#define DENSITY_POISON_MEMORY(address, size) ((void)0)
+#define DENSITY_UNPOISON_MEMORY(address, size) ((void)0)
+#endif
+#endif
+
 /** Assert that on failure should cause an halt of the program. Used only locally in this header. */
 #ifdef _MSC_VER
 #define DENSITY_CHECKING_ASSERT(bool_expr, ...) (!(bool_expr) ? __debugbreak() : (void)0)

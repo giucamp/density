@@ -700,6 +700,23 @@ Internally the data stack is a thread-local instance of \ref lifo_allocator, a c
 This class can be used to exploit performances of lifo memory in other contexts, but it is a low-level class: it should be wrapped in some
 data structure, rather than used directly.
 
+<a name="lifo_objects">Objects on a lifo stack</a>
+--------------
+A \ref lifo_object_stack is a lifo allocator that knows how to destroy what it contains. Objects of any type, arrays and raw memory blocks can be put on
+it without deallocating them one by one: when a \ref lifo_frame goes out of scope all the objects created after it are destroyed, from the
+last to the first, and then their memory is deallocated.
+
+\snippet lifo_examples.cpp lifo_object_stack example 1
+
+This is useful when an algorithm creates many small objects that die together, like the nodes of a temporary tree: each allocation just
+adds a size to a pointer, and objects with a trivial destructor cost nothing when the frame ends.
+
+A function can put its result on the frame of the caller, and use another frame for its temporary objects:
+
+\snippet lifo_examples.cpp lifo_object_stack example 2
+
+A lifo_object_stack is a normal object owned by the user, and it is independent from the data stack.
+
 <a name="queues">About function queues</a>
 --------------
 A function queue is an heterogeneous FIFO pseudo-container that stores callable objects, each with a different type, but all invokable with the same signature.

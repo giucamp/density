@@ -327,6 +327,7 @@
     <ClCompile Include="..\tests\generic_tests\sp_heter_queue_generic_tests_seqcst.cpp" />
     <ClCompile Include="..\tests\heterogeneous_queue_basic_tests.cpp" />
     <ClCompile Include="..\tests\lifo_tests.cpp" />
+    <ClCompile Include="..\tests\lifo_object_stack_tests.cpp" />
     <ClCompile Include="..\tests\load_unload_tests.cpp" />
     <ClCompile Include="..\tests\lf_heterogeneous_queue_basic_tests.cpp" />
     <ClCompile Include="..\tests\sp_heterogeneous_queue_basic_tests.cpp" />
@@ -373,6 +374,7 @@
     <ClInclude Include="..\..\include\density\lf_function_queue.h" />
     <ClInclude Include="..\..\include\density\lf_heter_queue.h" />
     <ClInclude Include="..\..\include\density\lifo.h" />
+    <ClInclude Include="..\..\include\density\lifo_object_stack.h" />
     <ClInclude Include="..\..\include\density\raw_atomic.h" />
     <ClInclude Include="..\..\include\density\runtime_type.h" />
     <ClInclude Include="..\..\include\density\sp_function_queue.h" />

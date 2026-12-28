@@ -84,6 +84,8 @@ namespace density_tests
       uint32_t         i_random_seed,
       size_t           i_depth,
       size_t           i_fork_depth);
+    void lifo_object_stack_tests(
+      QueueTesterFlags i_flags, std::ostream & i_output, uint32_t i_random_seed);
 
     void type_fetaures_tests();
 
@@ -204,9 +206,12 @@ void do_tests(const TestSettings & i_settings, std::ostream & i_ostream, uint32_
     if (i_settings.should_run("lifo"))
     {
         lifo_examples();
+        lifo_object_stack_tests(flags, i_ostream, i_random_seed);
         lifo_tests(flags, i_ostream, i_random_seed, 20, 3);
         if (i_settings.m_exceptions)
         {
+            lifo_object_stack_tests(
+              flags | QueueTesterFlags::eTestExceptions, i_ostream, i_random_seed);
             lifo_tests(flags | QueueTesterFlags::eTestExceptions, i_ostream, i_random_seed, 8, 3);
         }
     }

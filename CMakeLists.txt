@@ -69,6 +69,7 @@ add_executable(density_test
 	include/density/lf_function_queue.h
 	include/density/lf_heter_queue.h
 	include/density/lifo.h
+	include/density/lifo_object_stack.h
 	include/density/raw_atomic.h
 	include/density/runtime_type.h
     include/density/dynamic_reference.h
@@ -101,6 +102,7 @@ add_executable(density_test
 	test/tests/load_unload_tests.cpp
 	test/tests/sp_heterogeneous_queue_basic_tests.cpp
 	test/tests/lifo_tests.cpp
+	test/tests/lifo_object_stack_tests.cpp
 	test/tests/type_fetaures_tests.cpp
 	test/tests/aligned_allocation_tests.cpp
 	test/tests/user_data_stack.cpp
