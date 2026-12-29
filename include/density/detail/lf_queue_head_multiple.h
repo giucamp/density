@@ -337,17 +337,14 @@ namespace density
                     static_assert(LfQueue_SkippedPuts::s_capacity <= 64, "");
                 };
 
-                /** Consumable elements found by an iteration that has skipped too many elements to remember them
-                    (see start_consume_many_skipped). The pages of these blocks have dedicated pins: they can't be
-                    recycled, so if the next iteration finds one of these addresses it is still the same element. */
-                class KnownElements
+                /** List of blocks with a fixed capacity. The pages of the blocks have dedicated pins, so they can't be
+                    recycled: an address in the list always identifies the same element. */
+                template <uint32_t CAPACITY> struct PinnedBlocks
                 {
-                    constexpr static uint32_t s_capacity = 64;
-                    ControlBlock *            m_blocks[s_capacity]; /**< only the first m_count are initialized */
-                    uint32_t                  m_count = 0;
+                    ControlBlock * m_blocks[CAPACITY]; /**< only the first m_count are initialized */
+                    uint32_t       m_count = 0;
 
-                  public:
-                    bool full() const noexcept { return m_count == s_capacity; }
+                    bool full() const noexcept { return m_count == CAPACITY; }
 
                     bool contains(const ControlBlock * i_block) const noexcept
                     {
@@ -359,26 +356,41 @@ namespace density
                         return false;
                     }
 
+                    /** Consecutive blocks in the same page share a pin, which belongs to the first of them */
+                    bool has_pin(uint32_t i_index) const noexcept
+                    {
+                        return i_index == 0 ||
+                               !Base::same_page(m_blocks[i_index - 1], m_blocks[i_index]);
+                    }
+
                     /** The page of i_block must be already pinned by the caller */
                     void push(LFQueue_Head * i_queue, ControlBlock * i_block) noexcept
                     {
                         DENSITY_ASSERT_INTERNAL(!full());
-                        // a single pin for consecutive blocks in the same page
-                        if (m_count == 0 || !Base::same_page(m_blocks[m_count - 1], i_block))
+                        m_blocks[m_count] = i_block;
+                        if (has_pin(m_count))
                             i_queue->ALLOCATOR_TYPE::pin_page(i_block);
-                        m_blocks[m_count++] = i_block;
+                        m_count++;
                     }
 
-                    void clear(LFQueue_Head * i_queue) noexcept
+                    /** Keeps only the first i_count blocks */
+                    void truncate(LFQueue_Head * i_queue, uint32_t i_count) noexcept
                     {
-                        for (uint32_t i = 0; i < m_count; i++)
+                        DENSITY_ASSERT_INTERNAL(i_count <= m_count);
+                        for (uint32_t i = i_count; i < m_count; i++)
                         {
-                            if (i == 0 || !Base::same_page(m_blocks[i - 1], m_blocks[i]))
+                            if (has_pin(i))
                                 i_queue->ALLOCATOR_TYPE::unpin_page(m_blocks[i]);
                         }
-                        m_count = 0;
+                        m_count = i_count;
                     }
                 };
+
+                /** Capacities of the lists used by start_consume_many_skipped. The lists are on the stack. */
+                constexpr static uint32_t s_many_skipped_capacity = 1024;
+                constexpr static uint32_t s_known_capacity        = 64;
+
+                using ManySkippedPuts = PinnedBlocks<s_many_skipped_capacity>;
 
                 /** Keeps only the first i_count skipped elements */
                 void truncate_skipped_puts(SkippedPuts & i_skipped, uint32_t i_count) noexcept
@@ -394,6 +406,11 @@ namespace density
                         }
                     }
                     i_skipped.truncate(i_count);
+                }
+
+                void truncate_skipped_puts(ManySkippedPuts & i_skipped, uint32_t i_count) noexcept
+                {
+                    i_skipped.truncate(m_queue, i_count);
                 }
 
                 /** Must be called before moving from m_control to the next block. If the next block is in another
@@ -415,7 +432,8 @@ namespace density
                     meanwhile, m_control and m_next_ptr move back to it, and the elements before it are read once
                     more. On exit all the elements in i_skipped have been read, and found not consumable, after
                     m_control has been found consumable. */
-                DENSITY_NO_INLINE void recheck_skipped_puts(SkippedPuts & i_skipped) noexcept
+                template <typename SKIPPED_PUTS>
+                DENSITY_NO_INLINE void recheck_skipped_puts(SKIPPED_PUTS & i_skipped) noexcept
                 {
                     for (uint32_t i = 0; i < i_skipped.m_count;)
                     {
@@ -464,40 +482,49 @@ namespace density
                     return (m_next_ptr & (LfQueue_Busy | LfQueue_Dead | LfQueue_InvalidNextPage)) == 0;
                 }
 
-                /** Continuation of start_consume_impl when m_control is consumable, but the current iteration has
-                    skipped too many elements to remember them. It is a separate function because this is rare, and
-                    it would slow down start_consume_impl.
+                /** Continuation of start_consume_impl when m_control is still being produced, but i_skipped is full. It is
+                    a separate function because this is rare, and it would slow down start_consume_impl.
 
-                    m_control is not consumed immediately. We go on, remembering the consumable elements (see
-                    KnownElements), and then we iterate again from the beginning. The new iteration can consume an
-                    element that was already known, because it has read all the ones before it after that element was
-                    found consumable. If another consumer gets it before us, we can go on with the next one, without
-                    starting again. If instead we find a consumable element that was not known, we can't go past it, so
-                    we have to collect the known elements again. */
+                    This function does the same thing, but with a larger list. If this is full too, when we find a
+                    consumable element we don't consume it. We go on, remembering the consumable elements in another
+                    list, and then we iterate again from the beginning. The new iteration can consume an element that
+                    was already known, because it has read all the ones before it after that element was found
+                    consumable. If another consumer gets it before us, we can go on with the next one, without starting
+                    again. If instead we find a consumable element that was not known, we can't go past it, so we have
+                    to collect the known elements again. */
                 DENSITY_NO_INLINE void
                   start_consume_many_skipped(LFQueue_Head * i_queue, SkippedPuts & i_skipped) noexcept
                 {
-                    KnownElements known;
-                    bool          collecting = true;
+                    // elements still being produced skipped by the current iteration
+                    ManySkippedPuts skipped;
+                    bool            overflow = false;
+
+                    /* elements found consumable by a previous iteration, or by the current one if collecting
+                        is true */
+                    PinnedBlocks<s_known_capacity> known;
+                    bool                           collecting = false;
+
+                    static_assert(
+                      s_many_skipped_capacity >= LfQueue_SkippedPuts::s_capacity,
+                      "i_skipped must fit in skipped");
+                    for (uint32_t i = 0; i < i_skipped.m_count; i++)
+                        skipped.push(i_queue, i_skipped.m_blocks[i]);
+                    truncate_skipped_puts(i_skipped, 0);
 
                     while (!empty() || collecting)
                     {
+                        bool same_iteration = true;
                         if (collecting && (empty() || known.full()))
                         {
                             // now we can consume the elements we have collected
-                            collecting = false;
-                            truncate_skipped_puts(i_skipped, 0);
                             begin_iteration(i_queue);
-                            continue;
+                            same_iteration = false;
                         }
-
-                        bool same_iteration = true;
-                        if (is_consumable())
+                        else if (is_consumable())
                         {
-                            if (
-                              !collecting && i_skipped.m_overflow && !known.contains(m_control))
+                            if (!collecting && overflow && !known.contains(m_control))
                             {
-                                known.clear(i_queue);
+                                known.truncate(i_queue, 0);
                                 collecting = true;
                             }
 
@@ -507,8 +534,8 @@ namespace density
                             }
                             else
                             {
-                                if (!i_skipped.m_overflow)
-                                    recheck_skipped_puts(i_skipped);
+                                if (!overflow)
+                                    recheck_skipped_puts(skipped);
 
                                 if (try_claim())
                                     break;
@@ -526,25 +553,26 @@ namespace density
                         }
                         else if ((m_next_ptr & LfQueue_Consuming) == LfQueue_Busy)
                         {
-                            i_skipped.push(m_control);
+                            if (skipped.full())
+                                overflow = true;
+                            else
+                                skipped.push(i_queue, m_control);
                         }
 
                         if (same_iteration)
-                        {
-                            if (!i_skipped.empty())
-                                keep_skipped_puts_pinned(i_skipped);
                             same_iteration = move_next();
-                        }
 
                         if (!same_iteration)
                         {
                             // the elements collected so far are known by the iteration that has just begun
-                            truncate_skipped_puts(i_skipped, 0);
+                            skipped.truncate(i_queue, 0);
+                            overflow   = false;
                             collecting = false;
                         }
                     }
 
-                    known.clear(i_queue);
+                    skipped.truncate(i_queue, 0);
+                    known.truncate(i_queue, 0);
                 }
 
                 /** Tries to start a consume operation. The Consume must be initially empty.
@@ -573,14 +601,7 @@ namespace density
                         if (is_consumable())
                         {
                             if (ConstConditional(Base::s_ordered_consume) && !skipped.empty())
-                            {
-                                if (skipped.m_overflow)
-                                {
-                                    start_consume_many_skipped(i_queue, skipped);
-                                    break;
-                                }
                                 recheck_skipped_puts(skipped);
-                            }
 
                             if (try_claim())
                                 break;
@@ -599,6 +620,11 @@ namespace density
                           ConstConditional(Base::s_ordered_consume) &&
                           (m_next_ptr & LfQueue_Consuming) == LfQueue_Busy)
                         {
+                            if (skipped.full())
+                            {
+                                start_consume_many_skipped(i_queue, skipped);
+                                break;
+                            }
                             skipped.push(m_control);
                         }
 

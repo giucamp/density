@@ -57,6 +57,8 @@ namespace density
 
             bool empty() const noexcept { return m_count == 0; }
 
+            bool full() const noexcept { return m_count == s_capacity; }
+
             void push(LfQueueControl * i_block) noexcept
             {
                 if (m_count < s_capacity)

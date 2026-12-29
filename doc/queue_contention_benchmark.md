@@ -105,10 +105,10 @@ With 128 threads a put in 10,000 takes more than 168 ms with the lock-free queue
 
 ## How it was measured
 
-The measures were taken before the last change of the consumers of `lf_heter_queue` and `sp_heter_queue`, for the queues with
-more than 64 puts in progress at the same time (see Bug 11 in [thread_safety_fixes.md](thread_safety_fixes.md)). Only
-the ones with 128 threads can have so many. Some scenarios were repeated after that change: the lock-free queue is about 3% slower with 1
-producer and 1 consumer, and the same in the others.
+The measures were taken before the last change of the consumers of `lf_heter_queue` and `sp_heter_queue`, for the queues
+with more than 64 puts in progress at the same time (see Bug 11 in [thread_safety_fixes.md](thread_safety_fixes.md)). Some
+scenarios were repeated after that change: with this compiler the default lock-free queue is 5% slower with 1 producer and 1
+consumer, and 7% slower with 1 thread. The results with 16 threads are the same.
 
 - AMD Ryzen 9 5950X (16 cores, 32 logical), without other load, with the `powersave` governor. Linux, gcc 15, `-O2 -DNDEBUG`.
 - One execution at a time, in random order, 150 ms each after a warm up of 60 ms (200 ms for the latencies). Up to 32 threads
