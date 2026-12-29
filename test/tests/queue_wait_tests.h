@@ -527,7 +527,8 @@ namespace density_tests
             FUNCTION_QUEUE<int(int)> queue;
             for (int i = 1; i <= 3; i++)
                 queue.push([i](int i_value) { return i_value * i; });
-            DENSITY_TEST_ASSERT(API::consume(queue, 10) == 10);
+            auto const first_result = API::consume(queue, 10);
+            DENSITY_TEST_ASSERT(first_result && *first_result == 10);
             auto const result = API::try_for(queue, s_watchdog, 10);
             DENSITY_TEST_ASSERT(result && *result == 20);
             auto const other_result = API::try_until(queue, Clock::now() + s_watchdog, 10);
@@ -540,7 +541,7 @@ namespace density_tests
             FUNCTION_QUEUE<void()> void_queue;
             for (int i = 0; i < 3; i++)
                 void_queue.push([&count] { count++; });
-            API::consume(void_queue);
+            DENSITY_TEST_ASSERT(API::consume(void_queue));
             DENSITY_TEST_ASSERT(API::try_for(void_queue, s_watchdog));
             DENSITY_TEST_ASSERT(API::try_until(void_queue, Clock::now() + s_watchdog));
             DENSITY_TEST_ASSERT(!API::try_for(void_queue, milliseconds(1)));
@@ -553,7 +554,8 @@ namespace density_tests
             auto const            consume = [&] {
                 try
                 {
-                    DENSITY_TEST_ASSERT(API::consume(throwing_queue) == 42);
+                    auto const value = API::consume(throwing_queue);
+                    DENSITY_TEST_ASSERT(value && *value == 42);
                 }
                 catch (const std::runtime_error &)
                 {
@@ -570,14 +572,25 @@ namespace density_tests
             thread.join();
             other_thread.join();
             DENSITY_TEST_ASSERT(call_count == 2 && exception_count == 1 && throwing_queue.empty());
+
+            // when the queue is closed the functions that it contains are still executed
+            void_queue.push([&count] { count++; });
+            void_queue.close();
+            queue.close();
+            DENSITY_TEST_ASSERT(void_queue.is_closed() && queue.is_closed());
+            DENSITY_TEST_ASSERT(API::consume(void_queue) && count == 4);
+            DENSITY_TEST_ASSERT(!API::consume(void_queue) && !API::consume(queue, 1));
+            WokenChecker checker;
+            DENSITY_TEST_ASSERT(!API::try_for(void_queue, s_watchdog * 2));
+            DENSITY_TEST_ASSERT(!API::try_until(queue, Clock::now() + s_watchdog * 2, 1));
         }
 
-        /** A pool of threads that execute functions until they return false. The functions push other functions. */
+        /** A pool of threads that execute functions until the queue is closed. The functions push other functions. */
         template <template <typename> class FUNCTION_QUEUE>
         void function_queue_pool_test(size_t i_thread_count)
         {
             uint32_t const           count = 2000;
-            FUNCTION_QUEUE<bool()>   queue;
+            FUNCTION_QUEUE<void()>   queue;
             std::atomic<uint32_t>    executed_count{0};
             std::vector<std::thread> threads;
             for (size_t i = 0; i < i_thread_count; i++)
@@ -588,19 +601,120 @@ namespace density_tests
                 });
 
             for (uint32_t i = 0; i < count; i++)
-                queue.push([&, i_thread_count] {
-                    queue.reentrant_push([&, i_thread_count] {
+                queue.push([&] {
+                    queue.reentrant_push([&] {
                         // the last function stops all the threads
                         if (++executed_count == count)
-                            for (size_t thread = 0; thread < i_thread_count; thread++)
-                                queue.reentrant_push([] { return false; });
-                        return true;
+                            queue.close();
                     });
-                    return true;
                 });
             for (auto & thread : threads)
                 thread.join();
             DENSITY_TEST_ASSERT(executed_count == count && queue.empty());
+        }
+
+        /** If the queue is closed no function waits, but the elements are not lost */
+        template <typename API> void close_test()
+        {
+            using Queue = typename API::Queue;
+
+            {
+                Queue queue;
+                DENSITY_TEST_ASSERT(!queue.is_closed());
+                for (int i = 0; i < 3; i++)
+                    queue.push(i);
+                queue.close();
+                queue.close();
+                DENSITY_TEST_ASSERT(queue.is_closed());
+
+                WokenChecker checker;
+                check_and_commit(API::start(queue), 0);
+                check_and_commit(API::try_start_for(queue, s_watchdog * 2), 1);
+                check_and_commit(API::try_start_until(queue, Clock::now() + s_watchdog * 2), 2);
+                for (int i = 0; i < 2; i++)
+                {
+                    DENSITY_TEST_ASSERT(API::start(queue).empty());
+                    DENSITY_TEST_ASSERT(API::try_start_for(queue, s_watchdog * 2).empty());
+                    DENSITY_TEST_ASSERT(API::try_start_for(queue, (std::chrono::hours::max)()).empty());
+                    DENSITY_TEST_ASSERT(
+                      API::try_start_until(queue, Clock::now() + s_watchdog * 2).empty());
+                    queue.push(3); // this would be a deadlock if the mutex was still locked
+                    check_and_commit(API::start(queue), 3);
+                }
+
+                // only the elements are moved
+                queue.push(4);
+                Queue other_queue(std::move(queue));
+                DENSITY_TEST_ASSERT(!other_queue.is_closed());
+                check_and_commit(API::start(other_queue), 4);
+                DENSITY_TEST_ASSERT(API::try_start_for(other_queue, milliseconds(1)).empty());
+            }
+
+            // close wakes a waiting thread, whatever function it is using
+            for (int i = 0; i < 4; i++)
+            {
+                Queue queue;
+                wait_and_wake(
+                  [&] {
+                      DENSITY_TEST_ASSERT(
+                        (i == 0 ? API::start(queue)
+                                : i == 1 ? API::try_start_for(queue, s_watchdog * 2)
+                                         : i == 2 ? API::try_start_for(queue, (std::chrono::hours::max)())
+                                                  : API::try_start_until(
+                                                      queue, Clock::now() + s_watchdog * 2))
+                          .empty());
+                  },
+                  [&] { queue.close(); });
+            }
+
+            // an uncommitted put does not prevent the consumers from terminating
+            Queue queue;
+            auto  put = queue.start_reentrant_push(1);
+            wait_and_wake(
+              [&] { DENSITY_TEST_ASSERT(API::start(queue).empty()); }, [&] { queue.close(); });
+            put.commit();
+            check_and_commit(API::start(queue), 1);
+        }
+
+        /** A producer puts some elements and closes the queue when the consumers are about to sleep, or are already sleeping. The
+            consumers must get all the elements, and then terminate. */
+        template <typename API> void close_race_test(size_t i_consumer_count, uint32_t i_count)
+        {
+            auto const end_time = Clock::now() + std::chrono::milliseconds(200);
+            for (uint32_t i = 0; i < i_count && Clock::now() < end_time; i++)
+            {
+                typename API::Queue      queue;
+                std::atomic<uint32_t>    consumed_count{0};
+                std::atomic<size_t>      ready_count{0};
+                std::vector<std::thread> consumers;
+                for (size_t consumer = 0; consumer < i_consumer_count; consumer++)
+                    consumers.emplace_back([&, consumer] {
+                        ready_count++;
+                        WokenChecker checker;
+                        for (;;)
+                        {
+                            // if close doesn't wake this thread, WokenChecker detects it
+                            auto consume = API::try_start_for(queue, s_watchdog * 2);
+                            if (!consume)
+                                break;
+                            consume.commit();
+                            consumed_count++;
+                        }
+                        DENSITY_TEST_ASSERT(queue.is_closed());
+                    });
+                while (ready_count != i_consumer_count)
+                    std::this_thread::yield();
+                uint32_t const element_count = i % 4;
+                for (uint32_t element = 0; element < element_count; element++)
+                    queue.push(element);
+                for (std::atomic<uint32_t> spin{0}; spin < i % 150; spin++)
+                {
+                }
+                queue.close();
+                for (auto & consumer : consumers)
+                    consumer.join();
+                DENSITY_TEST_ASSERT(consumed_count == element_count && queue.empty());
+            }
         }
 
         /** Tests that don't need more than one producer and one consumer */
@@ -610,6 +724,20 @@ namespace density_tests
             put_wakes_test<API>();
             uncommitted_put_test<API>();
             sleep_race_test<API>(4000, false);
+            close_test<API>();
+            close_race_test<API>(1, 1000);
+        }
+
+        /** The consume of a thread is canceled after the queue has been closed */
+        template <typename API, typename OTHER_API> void close_and_cancel_test()
+        {
+            typename API::Queue queue;
+            queue.push(42);
+            auto consume = OTHER_API::try_start(queue);
+            wait_and_wake(
+              [&] { DENSITY_TEST_ASSERT(API::start(queue).empty()); }, [&] { queue.close(); });
+            consume.cancel();
+            check_and_commit(API::start(queue), 42);
         }
     } // namespace wait_tests
 } // namespace density_tests

@@ -41,7 +41,7 @@ namespace density
         slow path, that is taken whenever a page switch occurs. The internal state of the allocator is composed by a pointer,
         that points to the next block \ref allocate would return. A call to \ref allocate_empty just return the top of the stack,
         without altering the state of the allocator.
-        lifo_allocator does not cache free pages\blocks: when a page or a block is no more used, it is immediately deallocated. */
+        lifo_allocator does not cache free pages or blocks: when a page or a block is no more used, it is immediately deallocated. */
     template <typename UNDERLYING_ALLOCATOR = default_allocator, size_t ALIGNMENT = alignof(void *)>
     class lifo_allocator : private UNDERLYING_ALLOCATOR
     {

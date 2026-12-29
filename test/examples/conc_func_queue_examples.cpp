@@ -9,11 +9,13 @@
 
 #include "test_framework/progress.h"
 #include <assert.h>
+#include <atomic>
 #include <chrono>
 #include <complex>
 #include <density/conc_function_queue.h>
 #include <iostream>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -442,20 +444,143 @@ namespace density_tests
                 //! [conc_function_queue try_reentrant_consume example 2]
             }
             {
+                //! [conc_function_queue close example 1]
+                conc_function_queue<void(), default_allocator, ERASURE> queue;
+                std::atomic<int> count{0};
+
+                std::vector<std::thread> workers;
+                for (int i = 0; i < 4; i++)
+                    workers.emplace_back([&queue] {
+                        // consume returns false when the queue is closed and has no more functions
+                        while (queue.consume())
+                        {
+                        }
+                    });
+
+                for (int i = 0; i < 100; i++)
+                    queue.push([&count] { count++; });
+
+                queue.close(); // no function is lost
+                for (auto & worker : workers)
+                    worker.join();
+                assert(count == 100);
+                //! [conc_function_queue close example 1]
+            }
+            {
+                //! [conc_function_queue try_take_all example 1]
+                conc_function_queue<void(), default_allocator, ERASURE> queue;
+                int sum = 0;
+                queue.push([&sum] { sum += 40; });
+                queue.push([&sum] { sum += 2; });
+
+                // locks the mutex once, while queue.try_consume would lock it for every function
+                auto functions = queue.try_take_all();
+                while (functions.try_consume())
+                {
+                }
+                assert(sum == 42);
+                //! [conc_function_queue try_take_all example 1]
+            }
+            {
+                //! [conc_function_queue try_take_all example 2]
+                conc_function_queue<void()> queue; // with function_manual_clear a function can't be discarded
+                int sum = 0;
+                queue.push([&sum] { sum += 40; });
+                queue.push([] { throw std::runtime_error("a function that fails"); });
+                queue.push([&sum] { sum += 2; });
+
+                auto functions = queue.try_take_all();
+                decltype(functions)::consume_operation consume;
+                int                                    failed_count = 0;
+                while (!functions.empty())
+                {
+                    try
+                    {
+                        functions.try_consume(consume);
+                    }
+                    catch (const std::exception &)
+                    {
+                        failed_count++;
+                        consume.commit(); // removes the function. Otherwise it would be called again
+                    }
+                }
+                assert(sum == 42 && failed_count == 1);
+                //! [conc_function_queue try_take_all example 2]
+            }
+            {
+                //! [conc_function_queue take_all example 1]
+                conc_function_queue<void(), default_allocator, ERASURE> queue;
+                int sum = 0;
+
+                std::thread worker([&queue] {
+                    for (;;)
+                    {
+                        // waits until there is a function, and takes all the functions
+                        auto functions = queue.take_all();
+                        if (functions.empty())
+                            break; // the queue has been closed
+                        while (functions.try_consume())
+                        {
+                        }
+                    }
+                });
+
+                for (int i = 1; i <= 100; i++)
+                    queue.push([&sum, i] { sum += i; });
+                queue.close();
+                worker.join();
+                assert(sum == 5050);
+                //! [conc_function_queue take_all example 1]
+            }
+            {
+                //! [conc_function_queue try_take_all_for example 1]
+                conc_function_queue<int(int), default_allocator, ERASURE> queue;
+
+                auto functions = queue.try_take_all_for(std::chrono::milliseconds(1));
+                assert(functions.empty()); // no function in a millisecond
+
+                queue.push([](int i_value) { return i_value * 7; });
+                functions         = queue.try_take_all_for(std::chrono::milliseconds(1));
+                auto const result = functions.try_consume(6);
+                assert(result && *result == 42);
+                //! [conc_function_queue try_take_all_for example 1]
+            }
+            {
+                //! [conc_function_queue try_take_all_until example 1]
+                conc_function_queue<void(), default_allocator, ERASURE> queue;
+                int count = 0;
+                queue.push([&count] { count++; });
+                queue.push([&count] { count++; });
+
+                // executes all the functions that arrive in the next 5 milliseconds
+                auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
+                for (;;)
+                {
+                    auto functions = queue.try_take_all_until(deadline);
+                    if (functions.empty())
+                        break;
+                    while (functions.try_consume())
+                    {
+                    }
+                }
+                assert(count == 2);
+                //! [conc_function_queue try_take_all_until example 1]
+            }
+            {
                 //! [conc_function_queue consume example 1]
-                conc_function_queue<bool(), default_allocator, ERASURE> queue;
+                conc_function_queue<void(), default_allocator, ERASURE> queue;
                 int                                                     sum = 0;
 
-                // waits for the functions and executes them, until one of them returns false
+                // waits for the functions and executes them, until the queue is closed
                 std::thread worker([&queue] {
                     while (queue.consume())
                     {
                     }
                 });
 
-                queue.push([&sum] { sum += 40; return true; });
-                queue.push([&sum] { sum += 2; return true; });
-                queue.push([] { return false; });
+                queue.push([&sum] { sum += 40; });
+                queue.push([&sum] { sum += 2; });
+                queue.close(); // the functions that are already in the queue are executed
                 worker.join();
                 assert(sum == 42);
                 //! [conc_function_queue consume example 1]
@@ -490,19 +615,19 @@ namespace density_tests
             }
             {
                 //! [conc_function_queue reentrant_consume example 1]
-                conc_function_queue<bool(), default_allocator, ERASURE> queue;
+                conc_function_queue<void(), default_allocator, ERASURE> queue;
                 int                                                     sum = 0;
 
-                // waits for the functions and executes them, until one of them returns false
+                // waits for the functions and executes them, until the queue is closed
                 std::thread worker([&queue] {
                     while (queue.reentrant_consume())
                     {
                     }
                 });
 
-                queue.push([&sum] { sum += 40; return true; });
-                queue.push([&sum] { sum += 2; return true; });
-                queue.push([] { return false; });
+                queue.push([&sum] { sum += 40; });
+                queue.push([&sum] { sum += 2; });
+                queue.close(); // the functions that are already in the queue are executed
                 worker.join();
                 assert(sum == 42);
                 //! [conc_function_queue reentrant_consume example 1]

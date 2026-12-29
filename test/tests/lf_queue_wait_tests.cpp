@@ -198,6 +198,7 @@ namespace density_tests
                 LFQueue_Waiting<density::default_allocator, MockHead, density::waiting_enabled>
         {
           public:
+            using LFQueue_Waiting::close_impl;
             using LFQueue_Waiting::Consume;
             using MockHead::m_hidden;
 
@@ -250,8 +251,33 @@ namespace density_tests
             }
         }
 
+        /** The queue is closed when there is an element that can't be reached yet: it must not be lost */
+        void hidden_element_close_test()
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                MockQueue queue;
+                queue.m_hidden = true;
+                wait_and_wake(
+                  [&] {
+                      DENSITY_TEST_ASSERT(queue.consume(s_watchdog * 2));
+                      DENSITY_TEST_ASSERT(!queue.consume(s_watchdog * 2));
+                  },
+                  [&] {
+                      queue.put();
+                      queue.close_impl();
+                      std::this_thread::sleep_for(s_settle_time);
+                      queue.m_hidden = false;
+                  });
+            }
+        }
+
         template <typename QUEUE> void multiple_consumers_tests(std::true_type)
         {
+            close_race_test<NonReentrant<QUEUE>>(4, 1000);
+            close_race_test<Reentrant<QUEUE>>(4, 1000);
+            close_and_cancel_test<NonReentrant<QUEUE>, Reentrant<QUEUE>>();
+            close_and_cancel_test<Reentrant<QUEUE>, NonReentrant<QUEUE>>();
             consume_cancel_wakes_test<NonReentrant<QUEUE>, NonReentrant<QUEUE>>();
             consume_cancel_wakes_test<NonReentrant<QUEUE>, Reentrant<QUEUE>>();
             consume_cancel_wakes_test<Reentrant<QUEUE>, Reentrant<QUEUE>>();
@@ -310,6 +336,7 @@ namespace density_tests
 
         hidden_element_test();
         hidden_element_timeout_test();
+        hidden_element_close_test();
 
         function_queue_test<FunctionNonReentrant, LfFunctionQueue>();
         function_queue_test<FunctionReentrant, LfFunctionQueue>();

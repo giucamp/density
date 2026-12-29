@@ -366,7 +366,7 @@ namespace density
                     /** The page of i_block must be already pinned by the caller */
                     void push(LFQueue_Head * i_queue, ControlBlock * i_block) noexcept
                     {
-                        DENSITY_ASSERT_INTERNAL(!full());
+                        DENSITY_ASSUME(m_count < CAPACITY); // without this gcc warns about the bounds of the array
                         m_blocks[m_count] = i_block;
                         if (has_pin(m_count))
                             i_queue->ALLOCATOR_TYPE::pin_page(i_block);

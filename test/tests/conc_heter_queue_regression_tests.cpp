@@ -164,62 +164,36 @@ namespace density_tests
             DENSITY_TEST_ASSERT(other.try_start_consume().element<int>() == 8);
         }
 
-        /** Element that calls a function when it is destroyed */
-        class DestroyCallback
-        {
-            const std::function<void()> * m_function;
-
-          public:
-            explicit DestroyCallback(const std::function<void()> * i_function) : m_function(i_function)
-            {
-            }
-            DestroyCallback(DestroyCallback && i_source) noexcept : m_function(i_source.m_function)
-            {
-                i_source.m_function = nullptr;
-            }
-            DestroyCallback & operator=(DestroyCallback &&) = delete;
-            ~DestroyCallback()
-            {
-                if (m_function != nullptr)
-                    (*m_function)();
-            }
-        };
-
-        /** The assignment destroys the element of the previous operation: at that point the mutex must be still locked */
+        /** The assignment cancels the previous operation, and then unlocks the mutex of its queue */
         void move_assign_test()
         {
-            using CallbackQueue =
-              density::conc_heter_queue<density::runtime_type<density::f_size, density::f_alignment, density::f_destroy>>;
-
-            CallbackQueue               first, second;
-            std::atomic<bool>           put_completed{false};
-            std::thread                 put_thread;
-            int                         destroy_count = 0;
-            bool                        was_locked    = false;
-            std::function<void()> const on_destroy    = [&] {
-                destroy_count++;
-                put_thread = std::thread([&] {
-                    first.push(1);
+            Queue first, second;
+            first.push(1);
+            second.push(2);
+            {
+                auto              consume = first.try_start_consume();
+                std::atomic<bool> put_completed{false};
+                std::thread       put_thread([&] {
+                    first.push(3);
                     put_completed = true;
                 });
                 std::this_thread::sleep_for(s_wait_time);
-                was_locked = !put_completed;
-            };
+                DENSITY_TEST_ASSERT(!put_completed);
 
-            first.emplace<DestroyCallback>(&on_destroy);
-            second.push(2);
-            {
-                auto consume       = first.try_start_consume();
                 auto other_consume = second.try_start_consume();
                 consume            = std::move(other_consume);
-                DENSITY_TEST_ASSERT(destroy_count == 1);
-                DENSITY_TEST_ASSERT(was_locked);
                 put_thread.join(); // the mutex of first has been unlocked
                 DENSITY_TEST_ASSERT(other_consume.empty() && consume.element<int>() == 2);
                 consume.commit();
             }
             DENSITY_TEST_ASSERT(second.empty());
-            DENSITY_TEST_ASSERT(first.try_start_consume().element<int>() == 1);
+            for (int const expected : {1, 3})
+            {
+                auto consume = first.try_start_consume();
+                DENSITY_TEST_ASSERT(consume.element<int>() == expected);
+                consume.commit();
+            }
+            DENSITY_TEST_ASSERT(first.empty());
         }
 
         void run_threads(const std::function<void(uint32_t)> & i_function, uint32_t i_thread_count)
@@ -235,7 +209,9 @@ namespace density_tests
             are replaced by an assignment when they are not empty. */
         void reentrant_stress_test(uint32_t i_queue_count, bool i_overwrite)
         {
-            constexpr uint32_t                 thread_count = 4, count_per_thread = 20000;
+            // the canceled operations make the queue longer to visit
+            constexpr uint32_t                 thread_count     = 4;
+            uint32_t const                     count_per_thread = i_overwrite ? 4000 : 20000;
             Queue                              queues[2];
             std::vector<std::atomic<uint32_t>> seen(thread_count * count_per_thread);
 
@@ -252,9 +228,13 @@ namespace density_tests
                           put = queue.start_reentrant_push(value); // overwritten by the next assignment
                           put = queue.start_reentrant_push(value);
                           put.commit();
+                          consume = queue.try_start_reentrant_consume(); // canceled by the next assignment
                           consume = queue.try_start_reentrant_consume();
                           if (consume)
+                          {
                               seen[consume.element<uint32_t>()]++;
+                              consume.commit();
+                          }
                       }
                       else
                       {
@@ -266,8 +246,6 @@ namespace density_tests
                           }
                       }
                   }
-                  if (consume)
-                      consume.commit();
               },
               thread_count);
 
@@ -280,6 +258,40 @@ namespace density_tests
                 }
                 DENSITY_TEST_ASSERT(queue.empty());
             }
+            for (auto & count : seen)
+                DENSITY_TEST_ASSERT(count == 1);
+        }
+
+        /** Like reentrant_stress_test, with the operations that lock the mutex. All the threads lock first the queue 0 and then
+            the queue 1, so there is no deadlock. */
+        void overwrite_stress_test()
+        {
+            constexpr uint32_t                 thread_count = 4, count_per_thread = 20000;
+            Queue                              queues[2];
+            std::vector<std::atomic<uint32_t>> seen(thread_count * count_per_thread);
+
+            run_threads(
+              [&](uint32_t i_thread_index) {
+                  for (uint32_t i = 0; i < count_per_thread; i++)
+                  {
+                      queues[i % 2].push(i * thread_count + i_thread_index);
+                      auto consume = queues[0].try_start_consume(); // canceled by the next assignment
+                      consume      = queues[1].try_start_consume();
+                      if (consume)
+                      {
+                          seen[consume.element<uint32_t>()]++;
+                          consume.commit();
+                      }
+                  }
+              },
+              thread_count);
+
+            for (auto & queue : queues)
+                while (auto consume = queue.try_start_consume())
+                {
+                    seen[consume.element<uint32_t>()]++;
+                    consume.commit();
+                }
             for (auto & count : seen)
                 DENSITY_TEST_ASSERT(count == 1);
         }
@@ -324,6 +336,7 @@ namespace density_tests
             reentrant_stress_test(queue_count, false);
             reentrant_stress_test(queue_count, true);
         }
+        overwrite_stress_test();
         function_queue_stress_test();
     }
 

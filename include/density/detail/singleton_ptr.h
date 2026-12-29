@@ -63,7 +63,7 @@ namespace density
             SINGLETON & operator*() const noexcept { return *get_singleton(); }
 
             /** Provides access to the singleton. */
-            SINGLETON get() const noexcept { return get_singleton(); }
+            SINGLETON * get() const noexcept { return get_singleton(); }
 
           private:
             static SINGLETON * get_singleton() noexcept
@@ -93,7 +93,7 @@ namespace density
                                     would spin forever waiting for the construction (1) to
                                     complete. */
                                 raw_atomic_store(&s_ref_count, 0);
-                                throw;
+                                DENSITY_INTERNAL_RETHROW_FROM_NOEXCEPT
                             }
 
                             raw_atomic_store(&s_ref_count, 2);

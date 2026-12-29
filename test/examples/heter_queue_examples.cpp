@@ -914,6 +914,17 @@ namespace density_tests
             //! [heter_queue reentrant_put_transaction move_assign example 2]
         }
         {
+            //! [heter_queue reentrant_put_transaction swap example 1]
+            heter_queue<> queue;
+            auto transaction_1 = queue.start_reentrant_push(1);
+            heter_queue<>::reentrant_put_transaction<int> transaction_2;
+            swap(transaction_1, transaction_2);
+            assert(transaction_1.empty() && !transaction_2.empty());
+            transaction_2.commit();
+            assert(queue.try_pop() && queue.empty());
+            //! [heter_queue reentrant_put_transaction swap example 1]
+        }
+        {
             //! [heter_queue reentrant_put_transaction raw_allocate example 1]
             heter_queue<> queue;
             struct Msg

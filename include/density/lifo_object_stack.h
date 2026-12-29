@@ -521,8 +521,12 @@ namespace density
         {
             DENSITY_ASSERT(i_alignment > 0 && is_power_of_2(i_alignment));
 
+            /* If the pointers have 32 bits, a huge alignment may wrap the address to zero. The check on the alignment is usually
+                done by the compiler. */
             auto const block = uint_upper_align(m_top + i_prefix_size, i_alignment);
-            if (DENSITY_LIKELY(block <= m_end && i_size <= m_end - block))
+            if (DENSITY_LIKELY(
+                  i_alignment <= UNDERLYING_ALLOCATOR::page_alignment && block <= m_end &&
+                  i_size <= m_end - block))
             {
                 return set_top(block, i_prefix_size, i_size);
             }

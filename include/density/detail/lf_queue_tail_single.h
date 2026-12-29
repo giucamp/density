@@ -124,8 +124,9 @@ namespace density
                   (i_control_bits & ~(LfQueue_Dead | LfQueue_External | LfQueue_Busy)) == 0);
                 DENSITY_ASSERT_INTERNAL(is_power_of_2(i_alignment) && (i_size % i_alignment) == 0);
 
-                // these sizes never fit in a page, and may overflow the computations below
-                if (i_size > s_end_control_offset)
+                /* These blocks never fit in a page, or do only by chance. The computations below may overflow with a huge size and,
+                    if the pointers have 32 bits, with a huge alignment. */
+                if (i_size > s_end_control_offset || i_alignment > s_end_control_offset)
                 {
                     // legacy heap allocations can only be blocking
                     if (guarantee == LfQueue_LockFree || guarantee == LfQueue_WaitFree)

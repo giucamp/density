@@ -80,7 +80,7 @@ namespace density
         This table shows all the put functions supported by lf_heter_queue:
 
         <table>
-        <caption id="multi_row">Put functions</caption>
+        <caption>Put functions</caption>
         <tr>
             <th style="width:150px">Group</th>
             <th style="width:100px">Normal</th>
@@ -196,11 +196,14 @@ namespace density
 
         - Every element wakes one of the waiting threads. The order in which they are woken is unspecified, and an element may
             be consumed by a thread that was not waiting. In this case the woken thread waits again.
-        - A thread that waits without a timeout can be stopped only by an element. To terminate a group of consumers, push for
-            each of them an element of a type reserved for this purpose.
+        - \ref close ends the waits. After it has been called, these functions return an empty consume only if the queue is empty,
+            and they do it without waiting. So a group of consumers can process all the elements and then terminate:
+
+        \snippet lf_queue_examples.cpp lf_heter_queue close example 1
+
         - The queue must not be moved or swapped while a thread is waiting, or when there is a put transaction or a consume
             operation that has not been committed or canceled yet.
-        - The queue must not be destroyed while a thread is waiting, putting an element or canceling a consume. In particular, when
+        - The queue must not be destroyed while a thread is waiting, putting an element, canceling a consume or closing it. In particular, when
             a consumer gets an element, the function that has put it may still be using the queue. Without waiting_enabled the
             queue may be destroyed as soon as the last element has been consumed.
         - If no thread is waiting, the puts and the consumes are still lock-free, and the additional cost of a put is reading an
@@ -404,6 +407,42 @@ namespace density
         \snippet lf_queue_examples.cpp lf_heter_queue empty example 1 */
         bool empty() const noexcept { return Consume().is_queue_empty(this); }
 
+        /** Closes the queue: from now on no function waits for an element. This function is available only if WAITING_SUPPORT is
+            waiting_enabled.
+
+            - The threads that are waiting are woken. If there is no element for them, they get an empty consume.
+            - The elements that are in the queue are not lost. The functions that wait return an empty consume only if the queue
+                is empty, so the consumers can process all the remaining elements before terminating.
+            - The puts are still allowed, but nothing guarantees that there is still a consumer. The same applies to an element
+                that becomes available again because its consume is canceled.
+            - A closed queue can't be opened again. The other functions work as usual. If the queue is moved or swapped, only
+                the elements are transferred, and not the fact of being closed.
+
+            This function can be called by any thread, whatever the cardinalities are, even many times. It locks a mutex for a
+            short time.
+
+            \n <b>Throws</b>: Nothing.
+
+        \snippet lf_queue_examples.cpp lf_heter_queue close example 1 */
+        template <
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        void close() noexcept
+        {
+            Base::close_impl();
+        }
+
+        /** Returns whether \ref close has been called. This function is available only if WAITING_SUPPORT is waiting_enabled.
+
+            \n <b>Throws</b>: Nothing. */
+        template <
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        bool is_closed() const noexcept
+        {
+            return Base::is_closed_impl();
+        }
+
         /** Deletes all the elements in the queue.
 
             <b>Complexity</b>: linear.
@@ -580,7 +619,7 @@ namespace density
                 DENSITY_ASSUME(static_cast<decltype(count_s)>(count) == count_s);
 
                 auto const elements = static_cast<ValueType *>(
-                  raw_allocate(sizeof(ValueType) * count, alignof(ValueType)));
+                  raw_allocate(detail::array_size(count, sizeof(ValueType)), alignof(ValueType)));
                 for (auto curr = elements; i_begin != i_end; ++i_begin, ++curr)
                     new (curr) ValueType(*i_begin);
                 return elements;
@@ -709,7 +748,7 @@ namespace density
                 DENSITY_ASSUME(static_cast<decltype(count_s)>(count) == count_s);
 
                 auto const elements = static_cast<ValueType *>(try_raw_allocate(
-                  i_progress_guarantee, sizeof(ValueType) * count, alignof(ValueType)));
+                  i_progress_guarantee, detail::array_size(count, sizeof(ValueType)), alignof(ValueType)));
                 if (elements != nullptr)
                 {
                     for (auto curr = elements; i_begin != i_end; ++i_begin, ++curr)
@@ -933,7 +972,8 @@ namespace density
             \snippet lf_queue_examples.cpp lf_heter_queue consume_operation move_construct example 1 */
             consume_operation(consume_operation && i_source) noexcept = default;
 
-            /** Move assignment. The source is left in a valid but indeterminate state.
+            /** Move assignment. If this object is not empty, the operation is canceled like in the destructor.
+                The source is left in a valid but indeterminate state.
 
             \snippet lf_queue_examples.cpp lf_heter_queue consume_operation move_assign example 1 */
             consume_operation & operator=(consume_operation && i_source) noexcept = default;
@@ -2010,7 +2050,7 @@ namespace density
         /** Starts a consume operation, waiting until there is an element to consume. This function is available only if
             WAITING_SUPPORT is waiting_enabled.
 
-            @return a non-empty consume_operation
+            @return a consume_operation which is empty only if the queue is empty and \ref close has been called
 
             The consume must be committed for it to have effect. See the section about waiting in the documentation of this class.
 
@@ -2030,7 +2070,8 @@ namespace density
         /** Tries to start a consume operation, waiting at most for the specified duration if the queue is empty. This function is
             available only if WAITING_SUPPORT is waiting_enabled.
             @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
-            @return a consume_operation which is empty if no element was available before the timeout
+            @return a consume_operation which is empty if no element was available before the timeout, or before the queue
+                was closed
 
             A non-empty consume must be committed for the consume to have effect.
 
@@ -2053,7 +2094,8 @@ namespace density
         /** Tries to start a consume operation, waiting at most until the specified time if the queue is empty. This function is
             available only if WAITING_SUPPORT is waiting_enabled.
             @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
-            @return a consume_operation which is empty if no element was available before i_deadline
+            @return a consume_operation which is empty if no element was available before i_deadline, or before the queue
+                was closed
 
             A non-empty consume must be committed for the consume to have effect.
 
@@ -2236,7 +2278,7 @@ namespace density
                 DENSITY_ASSUME(static_cast<decltype(count_s)>(count) == count_s);
 
                 auto const elements = static_cast<ValueType *>(
-                  raw_allocate(sizeof(ValueType) * count, alignof(ValueType)));
+                  raw_allocate(detail::array_size(count, sizeof(ValueType)), alignof(ValueType)));
                 for (auto curr = elements; i_begin != i_end; ++i_begin, ++curr)
                     new (curr) ValueType(*i_begin);
                 return elements;
@@ -2365,7 +2407,7 @@ namespace density
                 DENSITY_ASSUME(static_cast<decltype(count_s)>(count) == count_s);
 
                 auto const elements = static_cast<ValueType *>(try_raw_allocate(
-                  i_progress_guarantee, sizeof(ValueType) * count, alignof(ValueType)));
+                  i_progress_guarantee, detail::array_size(count, sizeof(ValueType)), alignof(ValueType)));
                 if (elements != nullptr)
                 {
                     for (auto curr = elements; i_begin != i_end; ++i_begin, ++curr)
@@ -2590,7 +2632,8 @@ namespace density
             \snippet lf_queue_examples.cpp lf_heter_queue reentrant_consume_operation move_construct example 1 */
             reentrant_consume_operation(reentrant_consume_operation && i_source) noexcept = default;
 
-            /** Move assignment. It is left in a valid but indeterminate state.
+            /** Move assignment. If this object is not empty, the operation is canceled like in the destructor.
+                The source is left in a valid but indeterminate state.
 
             \snippet lf_queue_examples.cpp lf_heter_queue reentrant_consume_operation move_assign example 1 */
             reentrant_consume_operation &
@@ -3327,7 +3370,7 @@ namespace density
             WAITING_SUPPORT is waiting_enabled.
             This is the reentrant version of start_consume.
 
-            @return a non-empty reentrant_consume_operation
+            @return a reentrant_consume_operation which is empty only if the queue is empty and \ref close has been called
 
             The consume must be committed for it to have effect. See the section about waiting in the documentation of this class.
 
@@ -3347,7 +3390,8 @@ namespace density
         /** Tries to start a reentrant consume operation, waiting at most for the specified duration if the queue is empty. This function is
             available only if WAITING_SUPPORT is waiting_enabled.
             @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
-            @return a reentrant_consume_operation which is empty if no element was available before the timeout
+            @return a reentrant_consume_operation which is empty if no element was available before the timeout, or before
+                the queue was closed
 
             A non-empty consume must be committed for the consume to have effect.
 
@@ -3370,7 +3414,8 @@ namespace density
         /** Tries to start a reentrant consume operation, waiting at most until the specified time if the queue is empty. This function is
             available only if WAITING_SUPPORT is waiting_enabled.
             @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
-            @return a reentrant_consume_operation which is empty if no element was available before i_deadline
+            @return a reentrant_consume_operation which is empty if no element was available before i_deadline, or before
+                the queue was closed
 
             A non-empty consume must be committed for the consume to have effect.
 

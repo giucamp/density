@@ -19,12 +19,12 @@ namespace density
             std::pmr::memory_resource</a> (introduced in C++17), but is not polymorphic.
 
         <table>
-        <caption id="multi_row">UntypedAllocator Requirements</caption>
+        <caption>UntypedAllocator Requirements</caption>
         <tr><th style="width:500px">Requirement                      </th><th>Semantic</th></tr>
         <tr><td>Non-static member function: @code void * allocate(
                 size_t i_size,
                 size_t i_alignment,
-                size_t i_alignment_offset = 0); @endcode </td></tr>
+                size_t i_alignment_offset = 0); @endcode </td>
             <td>Allocates a memory block large at least \em i_size bytes. The address at the offset \em i_alignment_offset
         from the beginning of the block is aligned at least to \em i_alignment. On failure this function should throw a
         <a href="http://en.cppreference.com/w/cpp/memory/new/bad_alloc">std::bad_alloc</a>. \n
@@ -45,7 +45,7 @@ namespace density
                 void * i_block,
                 size_t i_size,
                 size_t i_alignment,
-                size_t i_alignment_offset = 0) noexcept; @endcode </td></tr>
+                size_t i_alignment_offset = 0) noexcept; @endcode </td>
         <td>Deallocates a memory block. \n
 
         The user is responsible to ensure that:
@@ -57,14 +57,14 @@ namespace density
             <td>Operators == and !=</td>
             <td>Checks for equality\\inequality.</td>
         </tr>
-        <tr><td>Default constructor and non-throwing destructor</td></tr>
+        <tr><td>Default constructor and non-throwing destructor</td>
         <td>A default constructed allocator is usable to allocate and deallocate memory block. The destructor must be no-except.
         </td></tr>
-        <tr><td>Copy constructor and copy assignment</td></tr>
+        <tr><td>Copy constructor and copy assignment</td>
         <td>A copy-constructed allocator compares equal to the source of the copy. As a consequence, a block allocated by an allocator can be deallocated by an
             allocator that was copy-constructed from it. Same for assignment.
         </td></tr>
-        <tr><td>Non-throwing move constructor and non-throwing move assignment</td></tr>
+        <tr><td>Non-throwing move constructor and non-throwing move assignment</td>
         <td>A move-constructed allocator may not compare equal to the source of the move. After a move construction or assignment, the source of the move cannot be used to allocate or deallocate any block.
         As a consequence, after an allocator A is used as source for a move construction or assignment to an allocator B, any block allocated
         by A must be deallocated by B. </td></tr>
@@ -79,65 +79,65 @@ namespace density
         PagedAllocator have the same fixed size and alignment requirements.
 
         <table>
-        <caption id="multi_row">PagedAllocator Requirements</caption>
+        <caption>PagedAllocator Requirements</caption>
         <tr><th style="width:700px">Requirement</th><th>Semantic</th></tr>
 
-        <tr><td>Static constexpr member variable: @code static constexpr size_t page_size; @endcode </td></tr>
+        <tr><td>Static constexpr member variable: @code static constexpr size_t page_size; @endcode </td>
         <td>Specifies the size of a page in bytes, that is always less than or equal to the alignment.\n Note: there is no
             constraint on the page size. Accessing memory past the end of a page causes undefined behavior. </td> </tr>
 
-        <tr><td>Static constexpr member variable: @code static constexpr size_t page_alignment; @endcode </td></tr>
+        <tr><td>Static constexpr member variable: @code static constexpr size_t page_alignment; @endcode </td>
         <td>Specifies the minimum alignment of a page in bytes, that is always greater than zero and an integer power of 2. </td> </tr>
 
-        <tr><td>Non-static member function: @code void * allocate_page(); @endcode </td></tr>
+        <tr><td>Non-static member function: @code void * allocate_page(); @endcode </td>
             <td>Allocates a memory page large at least \em page_size bytes. The first byte of the page is aligned at
             least to \em page_alignment. On failure this function should throw a
             <a href="http://en.cppreference.com/w/cpp/memory/new/bad_alloc">std::bad_alloc</a>. \n
         The return value is a pointer to the first byte of the memory page. The content of the page is undefined. \n
         </td></tr>
 
-        <tr><td>Non-static noexcept member function: @code void * try_allocate_page(progress_guarantee i_progress_guarantee); @endcode </td></tr>
+        <tr><td>Non-static noexcept member function: @code void * try_allocate_page(progress_guarantee i_progress_guarantee); @endcode </td>
             <td>Tries to allocate a memory page large at least \em page_size bytes with the specified progression guarantee. The first byte of the
             page is aligned at least to \em page_alignment. The return value is a pointer to the first byte of the memory page. The content of the
             page is undefined. Returns null on failure.
         </td></tr>
 
-        <tr><td>Non-static member function: @code void * allocate_page_zeroed(); @endcode </td></tr>
+        <tr><td>Non-static member function: @code void * allocate_page_zeroed(); @endcode </td>
             <td>Allocates a memory page large at least \em page_size bytes. The first byte of the page is aligned at
             least to \em page_alignment. On failure this function should throw a
             <a href="http://en.cppreference.com/w/cpp/memory/new/bad_alloc">std::bad_alloc</a>. \n
         The return value is a pointer to the first byte of the memory page. The content of the page is zeroed. \n
         </td></tr>
 
-        <tr><td>Non-static noexcept member function: @code void * try_allocate_page_zeroed(progress_guarantee i_progress_guarantee); @endcode </td></tr>
+        <tr><td>Non-static noexcept member function: @code void * try_allocate_page_zeroed(progress_guarantee i_progress_guarantee); @endcode </td>
             <td>Tries to allocate a memory page large at least \em page_size bytes with the specified progression guarantee. The first byte of the
             page is aligned at least to \em page_alignment. The return value is a pointer to the first byte of the memory page. The content of the
             page is zeroed. Returns null on failure.
         </td></tr>
 
-        <tr><td>Non-static noexcept member function: @code void deallocate_page(void * i_page); @endcode </td></tr>
+        <tr><td>Non-static noexcept member function: @code void deallocate_page(void * i_page); @endcode </td>
         <td>Deallocates the memory page containing the provided address. This function must be wait-free. </td></tr>
 
-        <tr><td>Non-static noexcept member function: @code void deallocate_page_zeroed(void * i_page); @endcode </td></tr>
+        <tr><td>Non-static noexcept member function: @code void deallocate_page_zeroed(void * i_page); @endcode </td>
         <td>Deallocates the memory page containing the provided address, assuming that as soon it is not pinned its content is zeroed. This function must be wait-free. </td></tr>
 
-        <tr><td>Non-static noexcept member function: @code void pin_page(void * i_page); @endcode </td></tr>
+        <tr><td>Non-static noexcept member function: @code void pin_page(void * i_page); @endcode </td>
         <td>Pins the memory page containing the provided address, preventing it from being altered or recycled. The page be already deallocated, in which case the caller will unpin it immediately. This function must be lock-free. </td></tr>
 
-        <tr><td>Non-static noexcept member function: @code void unpin_page(void * i_page); @endcode </td></tr>
+        <tr><td>Non-static noexcept member function: @code void unpin_page(void * i_page); @endcode </td>
         <td>Unpins the memory page containing the provided address, that must have previously been pinned, stopping the effect of the pin. This function must be lock-free. </td></tr>
 
-        <tr><td>Operators == and !=</td></tr>
+        <tr><td>Operators == and !=</td>
         <td>Checks for equality\\inequality.
         </td></tr>
-        <tr><td>Default constructor and non-throwing destructor</td></tr>
+        <tr><td>Default constructor and non-throwing destructor</td>
         <td>A default constructed allocator is usable to allocate and deallocate memory pages. The destructor must be no-except.
         </td></tr>
-        <tr><td>Copy constructor and copy assignment</td></tr>
+        <tr><td>Copy constructor and copy assignment</td>
         <td>A copy-constructed allocator compares equal to the source of the copy. As a consequence, a pages allocated by an allocator can be deallocated by an
             allocator that was copy-constructed from it. Same for assignment.
         </td></tr>
-        <tr><td>Non-throwing move constructor and non-throwing move assignment</td></tr>
+        <tr><td>Non-throwing move constructor and non-throwing move assignment</td>
         <td>A move-constructed allocator may not compare equal to the source of the move. After a move construction or assignment, the source of the move cannot be used to allocate or deallocate any page.
         As a consequence, after an allocator A is used as source for a move construction or assignment to an allocator B, any page allocated
         by A must be deallocated by B. </td></tr>

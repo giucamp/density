@@ -9,6 +9,7 @@
 
 #include "test_framework/progress.h"
 #include <assert.h>
+#include <atomic>
 #include <chrono>
 #include <complex>
 #include <density/io_runtimetype_features.h>
@@ -17,6 +18,7 @@
 #include <iterator>
 #include <string>
 #include <thread>
+#include <vector>
 
 // if assert expands to nothing, some local variable becomes unused
 #if defined(_MSC_VER) && defined(NDEBUG)
@@ -529,6 +531,41 @@ static void nonblocking_heterogeneous_queue_put_transaction_samples()
         //! [lf_heter_queue put_transaction move_assign example 2]
     }
     {
+        //! [lf_heter_queue put_transaction swap example 1]
+        using LfQueue = lf_heter_queue<
+          runtime_type<>,
+          default_allocator,
+          PROD_CARDINALITY,
+          CONSUMER_CARDINALITY,
+          CONSISTENCY_MODEL>;
+
+        LfQueue queue;
+        auto transaction_1 = queue.start_push(1);
+        typename LfQueue::template put_transaction<int> transaction_2;
+        swap(transaction_1, transaction_2);
+        assert(transaction_1.empty() && !transaction_2.empty());
+        transaction_2.commit();
+        assert(queue.try_pop() && queue.empty());
+        //! [lf_heter_queue put_transaction swap example 1]
+    }
+    {
+        //! [lf_heter_queue put_transaction queue example 1]
+        using LfQueue = lf_heter_queue<
+          runtime_type<>,
+          default_allocator,
+          PROD_CARDINALITY,
+          CONSUMER_CARDINALITY,
+          CONSISTENCY_MODEL>;
+
+        LfQueue queue;
+        typename LfQueue::template put_transaction<> transaction;
+        assert(transaction.queue() == nullptr);
+
+        transaction = queue.start_push(1);
+        assert(transaction.queue() == &queue);
+        //! [lf_heter_queue put_transaction queue example 1]
+    }
+    {
         //! [lf_heter_queue put_transaction raw_allocate example 1]
         using LfQueue = lf_heter_queue<
           runtime_type<>,
@@ -988,6 +1025,24 @@ static void nonblocking_heterogeneous_queue_consume_operation_samples()
         // this consumed is started and destroyed before being committed, so it has no observable effects
         queue.try_start_consume();
         //! [lf_heter_queue consume_operation destroy example 1]
+    }
+    {
+        //! [lf_heter_queue consume_operation queue example 1]
+        using LfQueue = lf_heter_queue<
+          runtime_type<>,
+          default_allocator,
+          PROD_CARDINALITY,
+          CONSUMER_CARDINALITY,
+          CONSISTENCY_MODEL>;
+
+        LfQueue queue;
+        typename LfQueue::consume_operation consume;
+        assert(consume.queue() == nullptr);
+
+        queue.push(42);
+        consume = queue.try_start_consume();
+        assert(consume.queue() == &queue);
+        //! [lf_heter_queue consume_operation queue example 1]
     }
     {
         //! [lf_heter_queue consume_operation empty example 1]
@@ -1601,6 +1656,24 @@ static void nonblocking_heterogeneous_queue_reentrant_put_transaction_samples()
             typename LfQueue::template reentrant_put_transaction<int> &&>::value,
           "");
         //! [lf_heter_queue reentrant_put_transaction move_assign example 2]
+    }
+    {
+        //! [lf_heter_queue reentrant_put_transaction swap example 1]
+        using LfQueue = lf_heter_queue<
+          runtime_type<>,
+          default_allocator,
+          PROD_CARDINALITY,
+          CONSUMER_CARDINALITY,
+          CONSISTENCY_MODEL>;
+
+        LfQueue queue;
+        auto transaction_1 = queue.start_reentrant_push(1);
+        typename LfQueue::template reentrant_put_transaction<int> transaction_2;
+        swap(transaction_1, transaction_2);
+        assert(transaction_1.empty() && !transaction_2.empty());
+        transaction_2.commit();
+        assert(queue.try_pop() && queue.empty());
+        //! [lf_heter_queue reentrant_put_transaction swap example 1]
     }
     {
         //! [lf_heter_queue reentrant_put_transaction raw_allocate example 1]
@@ -2828,6 +2901,31 @@ void lf_heter_queue_wait_samples()
       waiting_enabled>;
 
     {
+        //! [lf_heter_queue close example 1]
+        WaitingQueue     queue; // an lf_heter_queue with waiting_enabled
+        std::atomic<int> sum{0};
+
+        std::vector<std::thread> consumers;
+        for (int i = 0; i < 4; i++)
+            consumers.emplace_back([&] {
+                // the loop ends when the queue is closed and has no more elements
+                while (auto consume = queue.start_consume())
+                {
+                    sum += consume.element<int>();
+                    consume.commit();
+                }
+            });
+
+        for (int i = 1; i <= 100; i++)
+            queue.push(i);
+
+        queue.close(); // no element is lost
+        for (auto & consumer : consumers)
+            consumer.join();
+        assert(sum == 5050);
+        //! [lf_heter_queue close example 1]
+    }
+    {
         //! [lf_heter_queue start_consume example 1]
         // the last template parameter enables the functions that wait
         using Queue = lf_heter_queue<
@@ -2838,21 +2936,13 @@ void lf_heter_queue_wait_samples()
           consistency_sequential,
           waiting_enabled>;
 
-        struct Stop
-        {
-        };
         Queue queue;
         int   sum = 0;
 
         std::thread consumer([&] {
-            for (;;)
+            // waits until there is an element. The consume is empty when the queue is closed and has no elements
+            while (auto consume = queue.start_consume())
             {
-                auto consume = queue.start_consume(); // waits until there is an element
-                if (consume.complete_type().is<Stop>())
-                {
-                    consume.commit();
-                    break;
-                }
                 sum += consume.element<int>();
                 consume.commit();
             }
@@ -2860,7 +2950,7 @@ void lf_heter_queue_wait_samples()
 
         queue.push(40);
         queue.push(2);
-        queue.push(Stop{});
+        queue.close();
         consumer.join();
         assert(sum == 42);
         //! [lf_heter_queue start_consume example 1]
@@ -2924,21 +3014,13 @@ void lf_heter_queue_wait_samples()
           consistency_sequential,
           waiting_enabled>;
 
-        struct Stop
-        {
-        };
         Queue queue;
         int   sum = 0;
 
         std::thread consumer([&] {
-            for (;;)
+            // waits until there is an element. The consume is empty when the queue is closed and has no elements
+            while (auto consume = queue.start_reentrant_consume())
             {
-                auto consume = queue.start_reentrant_consume(); // waits until there is an element
-                if (consume.complete_type().is<Stop>())
-                {
-                    consume.commit();
-                    break;
-                }
                 sum += consume.element<int>();
                 consume.commit();
             }
@@ -2946,7 +3028,7 @@ void lf_heter_queue_wait_samples()
 
         queue.push(40);
         queue.push(2);
-        queue.push(Stop{});
+        queue.close();
         consumer.join();
         assert(sum == 42);
         //! [lf_heter_queue start_reentrant_consume example 1]

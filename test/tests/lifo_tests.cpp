@@ -124,6 +124,7 @@ namespace density_tests
         {
             DENSITY_TEST_ASSERT(m_buffer.size() == m_backup.size());
             DENSITY_TEST_ASSERT(
+              m_backup.empty() ||
               std::memcmp(m_buffer.data(), m_backup.data(), m_backup.size()) == 0);
         }
 

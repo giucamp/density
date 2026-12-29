@@ -24,7 +24,8 @@ namespace density
         }
 
         /** Reads the target object from an input stream.
-            @param i_source pointer to an instance of the target type. Can't be null.
+            @param i_istream stream to read from
+            @param i_dest pointer to an instance of the target type. Can't be null.
                 If the dynamic type of the pointed object is not the target type (assigned
                 by the function make), the behavior is undefined. */
         void operator()(std::istream & i_istream, void * i_dest) const
@@ -54,8 +55,9 @@ namespace density
             return f_ostream{&invoke<TARGET_TYPE>};
         }
 
-        /** Reads from an input stream the target object.
-            @param i_source pointer to an instance of the target type. Can't be null.
+        /** Writes the target object to an output stream.
+            @param i_ostream stream to write to
+            @param i_dest pointer to an instance of the target type. Can't be null.
                 If the dynamic type of the pointed object is not the target type (assigned
                 by the function make), the behavior is undefined. */
         void operator()(std::ostream & i_ostream, const void * i_dest) const

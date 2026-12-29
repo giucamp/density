@@ -7,6 +7,7 @@
 #pragma once
 #include <density/conc_heter_queue.h>
 #include <density/detail/function_runtime_type.h>
+#include <density/function_queue.h>
 
 namespace density
 {
@@ -241,7 +242,7 @@ namespace density
         /** If the queue is not empty, invokes the first function object of the queue and then deletes it
             from the queue. Otherwise no operation is performed.
 
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
                 an empty optional in case the queue was empty.
@@ -264,7 +265,7 @@ namespace density
             the provided consume_operation object.
 
             @param i_consume object to use for the consume operation
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
                 an empty optional in case the queue was empty.
@@ -286,7 +287,7 @@ namespace density
         /** If the queue is not empty, invokes the first function object of the queue and then deletes it
             from the queue. Otherwise no operation is performed.
 
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
                 an empty optional in case the queue was empty.
@@ -309,7 +310,7 @@ namespace density
             the provided consume_operation object.
 
             @param i_consume object to use for the consume operation
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
                 an empty optional in case the queue was empty.
@@ -329,22 +330,25 @@ namespace density
 
         /** Waits until the queue is not empty, then invokes the first function object of the queue and deletes it from the queue.
 
-            @param i_params... parameters to be forwarded to the function object
-            @return the value returned by the function object
+            @param i_params parameters to be forwarded to the function object
+            @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
+                Otherwise the return value is an optional that contains the value returned by the callable object. It is
+                false, or an empty optional, only if the queue is empty and \ref close has been called.
 
             This function is not reentrant: if the callable object accesses in any way this queue, the behavior
             is undefined. The mutex of the queue is locked during the invocation, so the other threads can't use the queue. Use
             conc_function_queue::reentrant_consume to avoid this.
-            To stop a thread that waits, push a function object that tells it to terminate, for example with its return value.
+            To stop the threads that wait, use \ref close.
             See conc_heter_queue for the details about waiting.
 
             \b Throws: unspecified
             \n <b>Exception guarantee</b>: strong (in case of exception the function has no observable effects).
 
             \snippet conc_func_queue_examples.cpp conc_function_queue consume example 1 */
-        RET_VAL consume(PARAMS... i_params)
+        typename std::conditional<std::is_void<RET_VAL>::value, bool, optional<RET_VAL>>::type
+          consume(PARAMS... i_params)
         {
-            return consume_impl(
+            return try_consume_waited_impl(
               std::is_void<RET_VAL>(),
               m_queue.start_consume(),
               std::forward<PARAMS>(i_params)...);
@@ -353,10 +357,10 @@ namespace density
         /** Like conc_function_queue::try_consume, but if the queue is empty waits at most for the specified duration.
 
             @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
-                an empty optional in case the queue was empty until the timeout.
+                an empty optional in case the queue was empty until the timeout, or until it was closed.
 
             See conc_function_queue::consume for the reentrancy and the exceptions.
 
@@ -375,10 +379,10 @@ namespace density
         /** Like conc_function_queue::try_consume, but if the queue is empty waits at most until the specified time.
 
             @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
-                an empty optional in case the queue was empty until the timeout.
+                an empty optional in case the queue was empty until the timeout, or until it was closed.
 
             See conc_function_queue::consume for the reentrancy and the exceptions.
 
@@ -396,21 +400,24 @@ namespace density
 
         /** Waits until the queue is not empty, then invokes the first function object of the queue and deletes it from the queue.
 
-            @param i_params... parameters to be forwarded to the function object
-            @return the value returned by the function object
+            @param i_params parameters to be forwarded to the function object
+            @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
+                Otherwise the return value is an optional that contains the value returned by the callable object. It is
+                false, or an empty optional, only if the queue is empty and \ref close has been called.
 
             This function is reentrant: the callable object can access in any way this queue. The mutex of the queue is not locked
             during the invocation.
-            To stop a thread that waits, push a function object that tells it to terminate, for example with its return value.
+            To stop the threads that wait, use \ref close.
             See conc_heter_queue for the details about waiting.
 
             \b Throws: unspecified
             \n <b>Exception guarantee</b>: strong (in case of exception the function has no observable effects).
 
             \snippet conc_func_queue_examples.cpp conc_function_queue reentrant_consume example 1 */
-        RET_VAL reentrant_consume(PARAMS... i_params)
+        typename std::conditional<std::is_void<RET_VAL>::value, bool, optional<RET_VAL>>::type
+          reentrant_consume(PARAMS... i_params)
         {
-            return consume_impl(
+            return try_consume_waited_impl(
               std::is_void<RET_VAL>(),
               m_queue.start_reentrant_consume(),
               std::forward<PARAMS>(i_params)...);
@@ -419,10 +426,10 @@ namespace density
         /** Like conc_function_queue::try_reentrant_consume, but if the queue is empty waits at most for the specified duration.
 
             @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
-                an empty optional in case the queue was empty until the timeout.
+                an empty optional in case the queue was empty until the timeout, or until it was closed.
 
             See conc_function_queue::reentrant_consume for the reentrancy and the exceptions.
 
@@ -441,10 +448,10 @@ namespace density
         /** Like conc_function_queue::try_reentrant_consume, but if the queue is empty waits at most until the specified time.
 
             @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
-                an empty optional in case the queue was empty until the timeout.
+                an empty optional in case the queue was empty until the timeout, or until it was closed.
 
             See conc_function_queue::reentrant_consume for the reentrancy and the exceptions.
 
@@ -485,6 +492,98 @@ namespace density
 
         /** Returns whether this container is empty */
         bool empty() noexcept { return m_queue.empty(); }
+
+        /** Closes the queue: from now on no function waits for a callable object. The threads that are waiting are woken. The
+            callable objects that are in the queue are not lost, and can still be consumed.
+
+            See conc_heter_queue::close for a detailed description.
+
+            \n <b>Throws</b>: Nothing.
+
+            \snippet conc_func_queue_examples.cpp conc_function_queue close example 1 */
+        void close() noexcept { m_queue.close(); }
+
+        /** Returns whether \ref close has been called.
+
+            \n <b>Throws</b>: Nothing. */
+        bool is_closed() const noexcept { return m_queue.is_closed(); }
+
+        /** Takes all the callable objects, without waiting. The mutex is locked only once, for a short and constant time, while the
+            consume functions lock it once or twice for every callable object.
+            @return a function_queue containing all the callable objects that were in this queue, in the same order. It is empty if this
+                queue was empty, or if a reentrant put or consume is in progress.
+
+            See conc_heter_queue::try_take_all for a detailed description.
+
+            \n <b>Throws</b>: nothing, if the copy constructor of the allocator doesn't.
+
+            \snippet conc_func_queue_examples.cpp conc_function_queue try_take_all example 1
+
+            If a callable object throws, it remains in the returned queue. To discard it and continue with the others, use the
+            overload of function_queue::try_consume that has a consume_operation as parameter:
+
+            \snippet conc_func_queue_examples.cpp conc_function_queue try_take_all example 2
+
+            If ERASURE is function_manual_clear a callable object can't be discarded, and the returned queue must be empty when it is
+            destroyed, like every other function queue. */
+        function_queue<RET_VAL(PARAMS...), ALLOCATOR_TYPE, ERASURE>
+          try_take_all() noexcept(std::is_nothrow_copy_constructible<ALLOCATOR_TYPE>::value)
+        {
+            return function_queue<RET_VAL(PARAMS...), ALLOCATOR_TYPE, ERASURE>(m_queue.try_take_all());
+        }
+
+        /** Takes all the callable objects, waiting until there is at least one and no reentrant put or consume is in progress.
+            @return a function_queue containing all the callable objects that were in this queue, in the same order. It is empty only
+                if this queue is empty and \ref close has been called.
+
+            See conc_heter_queue::take_all for the preconditions and a detailed description.
+
+            \n <b>Throws</b>: nothing, if the copy constructor of the allocator doesn't.
+
+            \snippet conc_func_queue_examples.cpp conc_function_queue take_all example 1 */
+        function_queue<RET_VAL(PARAMS...), ALLOCATOR_TYPE, ERASURE>
+          take_all() noexcept(std::is_nothrow_copy_constructible<ALLOCATOR_TYPE>::value)
+        {
+            return function_queue<RET_VAL(PARAMS...), ALLOCATOR_TYPE, ERASURE>(m_queue.take_all());
+        }
+
+        /** Like take_all, but waits at most for the specified duration.
+            @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
+            @return a function_queue containing all the callable objects. It is empty if they could not be taken before the
+                timeout, or before the queue was closed.
+
+            See conc_heter_queue::take_all for the preconditions and a detailed description.
+
+            \n <b>Throws</b>: nothing, if the copy constructor of the allocator doesn't.
+
+            \snippet conc_func_queue_examples.cpp conc_function_queue try_take_all_for example 1 */
+        template <typename REP, typename PERIOD>
+        function_queue<RET_VAL(PARAMS...), ALLOCATOR_TYPE, ERASURE>
+          try_take_all_for(const std::chrono::duration<REP, PERIOD> & i_timeout) noexcept(
+            std::is_nothrow_copy_constructible<ALLOCATOR_TYPE>::value)
+        {
+            return function_queue<RET_VAL(PARAMS...), ALLOCATOR_TYPE, ERASURE>(
+              m_queue.try_take_all_for(i_timeout));
+        }
+
+        /** Like take_all, but waits at most until the specified time.
+            @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
+            @return a function_queue containing all the callable objects. It is empty if they could not be taken before
+                i_deadline, or before the queue was closed.
+
+            See conc_heter_queue::take_all for the preconditions and a detailed description.
+
+            \n <b>Throws</b>: nothing, if the copy constructor of the allocator doesn't.
+
+            \snippet conc_func_queue_examples.cpp conc_function_queue try_take_all_until example 1 */
+        template <typename CLOCK, typename DURATION>
+        function_queue<RET_VAL(PARAMS...), ALLOCATOR_TYPE, ERASURE>
+          try_take_all_until(const std::chrono::time_point<CLOCK, DURATION> & i_deadline) noexcept(
+            std::is_nothrow_copy_constructible<ALLOCATOR_TYPE>::value)
+        {
+            return function_queue<RET_VAL(PARAMS...), ALLOCATOR_TYPE, ERASURE>(
+              m_queue.try_take_all_until(i_deadline));
+        }
 
       private:
         /** \internal - consume_impl - non-void return type. i_consume must be non-empty */

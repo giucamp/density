@@ -429,6 +429,33 @@ static void spinlocking_heterogeneous_queue_put_transaction_samples()
         //! [sp_heter_queue put_transaction move_assign example 2]
     }
     {
+        //! [sp_heter_queue put_transaction swap example 1]
+        using SpQueue =
+          sp_heter_queue<runtime_type<>, default_allocator, PROD_CARDINALITY, CONSUMER_CARDINALITY>;
+
+        SpQueue queue;
+        auto transaction_1 = queue.start_push(1);
+        typename SpQueue::template put_transaction<int> transaction_2;
+        swap(transaction_1, transaction_2);
+        assert(transaction_1.empty() && !transaction_2.empty());
+        transaction_2.commit();
+        assert(queue.try_pop() && queue.empty());
+        //! [sp_heter_queue put_transaction swap example 1]
+    }
+    {
+        //! [sp_heter_queue put_transaction queue example 1]
+        using SpQueue =
+          sp_heter_queue<runtime_type<>, default_allocator, PROD_CARDINALITY, CONSUMER_CARDINALITY>;
+
+        SpQueue queue;
+        typename SpQueue::template put_transaction<> transaction;
+        assert(transaction.queue() == nullptr);
+
+        transaction = queue.start_push(1);
+        assert(transaction.queue() == &queue);
+        //! [sp_heter_queue put_transaction queue example 1]
+    }
+    {
         //! [sp_heter_queue put_transaction raw_allocate example 1]
         using SpQueue =
           sp_heter_queue<runtime_type<>, default_allocator, PROD_CARDINALITY, CONSUMER_CARDINALITY>;
@@ -812,6 +839,20 @@ static void spinlocking_heterogeneous_queue_consume_operation_samples()
         // this consumed is started and destroyed before being committed, so it has no observable effects
         queue.try_start_consume();
         //! [sp_heter_queue consume_operation destroy example 1]
+    }
+    {
+        //! [sp_heter_queue consume_operation queue example 1]
+        using SpQueue =
+          sp_heter_queue<runtime_type<>, default_allocator, PROD_CARDINALITY, CONSUMER_CARDINALITY>;
+
+        SpQueue queue;
+        typename SpQueue::consume_operation consume;
+        assert(consume.queue() == nullptr);
+
+        queue.push(42);
+        consume = queue.try_start_consume();
+        assert(consume.queue() == &queue);
+        //! [sp_heter_queue consume_operation queue example 1]
     }
     {
         //! [sp_heter_queue consume_operation empty example 1]
@@ -1357,6 +1398,20 @@ static void spinlocking_heterogeneous_queue_reentrant_put_transaction_samples()
             typename SpQueue::template reentrant_put_transaction<int> &&>::value,
           "");
         //! [sp_heter_queue reentrant_put_transaction move_assign example 2]
+    }
+    {
+        //! [sp_heter_queue reentrant_put_transaction swap example 1]
+        using SpQueue =
+          sp_heter_queue<runtime_type<>, default_allocator, PROD_CARDINALITY, CONSUMER_CARDINALITY>;
+
+        SpQueue queue;
+        auto transaction_1 = queue.start_reentrant_push(1);
+        typename SpQueue::template reentrant_put_transaction<int> transaction_2;
+        swap(transaction_1, transaction_2);
+        assert(transaction_1.empty() && !transaction_2.empty());
+        transaction_2.commit();
+        assert(queue.try_pop() && queue.empty());
+        //! [sp_heter_queue reentrant_put_transaction swap example 1]
     }
     {
         //! [sp_heter_queue reentrant_put_transaction raw_allocate example 1]

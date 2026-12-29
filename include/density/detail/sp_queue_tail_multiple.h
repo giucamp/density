@@ -193,7 +193,19 @@ namespace density
                 if (i_alignment < min_alignment)
                 {
                     i_alignment = min_alignment;
-                    i_size      = uint_upper_align(i_size, min_alignment);
+                    i_size      = detail::size_upper_align(i_size, min_alignment);
+                }
+
+                /* These blocks never fit in a page, or do only by chance. The computations below may overflow with a huge size and,
+                    if the pointers have 32 bits, with a huge alignment. */
+                if (i_size > ALLOCATOR_TYPE::page_size || i_alignment > ALLOCATOR_TYPE::page_size)
+                {
+                    // legacy heap allocations can only be blocking
+                    if (guarantee == LfQueue_LockFree || guarantee == LfQueue_WaitFree)
+                        return Allocation{};
+
+                    return Base::template external_allocate<PROGRESS_GUARANTEE>(
+                      i_control_bits, i_size, i_alignment);
                 }
 
                 std::unique_lock<decltype(m_mutex)> lock(m_mutex, std::defer_lock);

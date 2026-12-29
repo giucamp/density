@@ -9,6 +9,7 @@
 
 #include "test_framework/progress.h"
 #include <assert.h>
+#include <atomic>
 #include <chrono>
 #include <complex>
 #include <density/lf_function_queue.h>
@@ -949,10 +950,33 @@ namespace density_tests
         using namespace density;
 
         {
+            //! [lf_function_queue close example 1]
+            WaitingFunctionQueue<void()> queue; // an lf_function_queue with waiting_enabled
+            std::atomic<int> count{0};
+
+            std::vector<std::thread> workers;
+            for (int i = 0; i < 4; i++)
+                workers.emplace_back([&queue] {
+                    // consume returns false when the queue is closed and has no more functions
+                    while (queue.consume())
+                    {
+                    }
+                });
+
+            for (int i = 0; i < 100; i++)
+                queue.push([&count] { count++; });
+
+            queue.close(); // no function is lost
+            for (auto & worker : workers)
+                worker.join();
+            assert(count == 100);
+            //! [lf_function_queue close example 1]
+        }
+        {
             //! [lf_function_queue consume example 1]
             // the last template parameter enables the functions that wait
             using Queue = lf_function_queue<
-              bool(),
+              void(),
               default_allocator,
               function_standard_erasure,
               concurrency_multiple,
@@ -962,16 +986,16 @@ namespace density_tests
             Queue queue;
             int   sum = 0;
 
-            // waits for the functions and executes them, until one of them returns false
+            // waits for the functions and executes them, until the queue is closed
             std::thread worker([&queue] {
                 while (queue.consume())
                 {
                 }
             });
 
-            queue.push([&sum] { sum += 40; return true; });
-            queue.push([&sum] { sum += 2; return true; });
-            queue.push([] { return false; });
+            queue.push([&sum] { sum += 40; });
+            queue.push([&sum] { sum += 2; });
+            queue.close(); // the functions that are already in the queue are executed
             worker.join();
             assert(sum == 42);
             //! [lf_function_queue consume example 1]
@@ -1007,7 +1031,7 @@ namespace density_tests
             //! [lf_function_queue reentrant_consume example 1]
             // the last template parameter enables the functions that wait
             using Queue = lf_function_queue<
-              bool(),
+              void(),
               default_allocator,
               function_standard_erasure,
               concurrency_multiple,
@@ -1017,16 +1041,16 @@ namespace density_tests
             Queue queue;
             int   sum = 0;
 
-            // waits for the functions and executes them, until one of them returns false
+            // waits for the functions and executes them, until the queue is closed
             std::thread worker([&queue] {
                 while (queue.reentrant_consume())
                 {
                 }
             });
 
-            queue.push([&sum] { sum += 40; return true; });
-            queue.push([&sum] { sum += 2; return true; });
-            queue.push([] { return false; });
+            queue.push([&sum] { sum += 40; });
+            queue.push([&sum] { sum += 2; });
+            queue.close(); // the functions that are already in the queue are executed
             worker.join();
             assert(sum == 42);
             //! [lf_function_queue reentrant_consume example 1]

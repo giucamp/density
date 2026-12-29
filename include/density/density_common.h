@@ -391,6 +391,25 @@ namespace density
             return size_max(size_max(i_first, i_second), size_max(i_third, i_fourth));
         }
 
+        /** Returns the size of an array, in bytes. If it is not representable, the result is the greatest multiple of
+            i_element_size: no allocator can provide such a block, so the allocation fails as it should do. */
+        constexpr size_t array_size(size_t i_element_count, size_t i_element_size) noexcept
+        {
+            return (i_element_count <= static_cast<size_t>(-1) / i_element_size
+                      ? i_element_count
+                      : static_cast<size_t>(-1) / i_element_size) *
+                   i_element_size;
+        }
+
+        /** Like uint_upper_align, but if the result is not representable it is the greatest multiple of i_alignment,
+            instead of zero. See also array_size. */
+        constexpr size_t size_upper_align(size_t i_size, size_t i_alignment) noexcept
+        {
+            return i_size > static_cast<size_t>(-1) - (i_alignment - 1)
+                     ? static_cast<size_t>(-1) & ~(i_alignment - 1)
+                     : (i_size + (i_alignment - 1)) & ~(i_alignment - 1);
+        }
+
         struct AlignmentHeader
         {
             void * m_block;
@@ -656,6 +675,13 @@ The functions `try_consume` and `try_start_consume` don't wait for an element: i
 also wait until there is an element to consume, or until a timeout expires: see conc_function_queue::consume, conc_heter_queue::start_consume, and the
 functions with the suffixes `_for` and `_until`. The lock-free queues have the same functions if their last template argument is \ref waiting_enabled.
 
+To terminate the threads that wait, call `close`: they consume the elements that are still in the queue, and then the functions that wait return an empty result:
+
+\snippet conc_func_queue_examples.cpp conc_function_queue close example 1
+
+With the locking queues a consumer can also take all the elements at once, locking the mutex only once: see conc_function_queue::take_all and
+conc_heter_queue::take_all.
+
 Elements are stored linearly in memory pages, achieving a great memory locality. 
 Furthermore allocating an element most times means just adding the size to allocate to a pointer.
 
@@ -663,10 +689,8 @@ density provides a lifo_allocator built upon the page allocator, and a thread-lo
 the [same performance](\ref lifo_array_benchmarks) of the unsafe, C-ish and non-standard [alloca](http://man7.org/linux/man-pages/man3/alloca.3.html).
 The data stack can only be used indirectly with lifo_array and lifo_buffer.
 
-This library is tested against these compilers:
-    - Msc (Visual Studio 2017)
-    - g++-4.9 and g++-7
-    - clang++-4.0 and clang++-5.0
+This library is tested with g++ (from the version 9 to the 15), clang++ (18 and 21), and Visual Studio 2017 and 2022, from C++11 to C++23. The test program is executed
+on every commit on x64, x86 and arm64, and with the address, undefined behavior and thread sanitizers.
 
 [Github Repository](https://github.com/giucamp/density)
 
@@ -831,7 +855,7 @@ the second consume can be much faster. The reason has to do with the way they en
 is reading it.
 When a consumer needs to access a page, it increments a ref-count in the page (it *pins* the page), to notify to the allocator that it is using it.
 When it has finished, the consumer decrements the ref-count (it *unpins* the page). If a thread performs many consecutive consumes, it will ends up
-doing many atomic increments and decrements of the same page (which is a somewhat expensive operation). Since the pin\unpin logic is encapsulated in
+doing many atomic increments and decrements of the same page (which is a somewhat expensive operation). Since the pin/unpin logic is encapsulated in
 the <code>consume_operation</code>, if the consumer thread keeps the <code>consume_operation</code> alive, pinning and unpinning will be performed only in case of
 page switch.
 Note: a forgotten <code>consume_operation</code> which has pinned a page prevents the page from being recycled by the page allocator, even if it was
@@ -932,7 +956,17 @@ Benchmarks
         Building
         ----------
         ----------
-        The directory 'test' contains a test program that you can build with cmake.
+        The directory 'test' contains a test program that you can build with cmake, using the CMakeLists.txt in the root directory:
+
+        ~~~~~~~~~~~~~~
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20
+        cmake --build build --parallel
+        build/density_test
+        ~~~~~~~~~~~~~~
+
+        A build with CMAKE_BUILD_TYPE=Debug enables all the checks of the library (see DENSITY_DEBUG and DENSITY_DEBUG_INTERNAL).
+        These options are supported: TEST_DATA_STACK (see below), and THREAD_SANITIZER.
+
         The directory 'bench' contains a benchmark program that you can build with cmake.
         On Windows you can also build both at once with Visual Studio 2017 using the solution test/vs2017/density_tests.sln.
 
@@ -961,6 +995,11 @@ Benchmarks
 
             - queue_tests_cardinality:<size_t> - default is 2000. Number of elements to push in every queue tests. In multi-thread
                 tests this number is partitioned among all threads.
+
+            - only:<comma-separated names> - by default empty. If it is present, only the tests with these names are executed. For the generic tests
+                of the queues every property of the queue must be in the list, for example: only:lf_queue,seq_cnst,page_def,mult-mult
+
+            - exclude:<comma-separated names> - by default empty. Tests to skip.
 
         If the test program is built with the macro DENSITY_USER_DATA_STACK defined, the normal data stack is replaced with a test
         data stack that checks for bug in the memory management.

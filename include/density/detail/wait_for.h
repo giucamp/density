@@ -15,7 +15,7 @@ namespace density
             - i_try(), if the timeout is zero or negative
             - i_wait_until(deadline), where deadline is a time_point of std::chrono::steady_clock
             - i_wait(), if the timeout is very long
-            Returns whether the wait was successful. i_wait is always successful, so its return value is ignored. */
+            Returns the result of the function that has been called. */
         template <
           typename REP,
           typename PERIOD,
@@ -36,10 +36,7 @@ namespace density
             /* The sum of the current time and a very long timeout, like std::chrono::hours::max(), would overflow. Ten
                 years are the same as forever. */
             if (seconds > 10. * 365 * 24 * 60 * 60)
-            {
-                i_wait();
-                return true;
-            }
+                return i_wait();
 
             // duration_cast rounds towards zero: with an additional tick the wait is never shorter than the timeout
             auto const timeout = std::chrono::duration_cast<Clock::duration>(i_timeout);

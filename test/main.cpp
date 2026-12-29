@@ -61,6 +61,7 @@ namespace density_tests
     void conc_heterogeneous_queue_samples(std::ostream & i_ostream);
     void conc_heterogeneous_queue_basic_tests(std::ostream & i_ostream);
     void conc_heter_queue_regression_tests(std::ostream & i_ostream);
+    void conc_queue_take_all_tests(std::ostream & i_ostream);
     void conc_queue_wait_tests(std::ostream & i_ostream);
 
     void lf_heter_queue_samples(std::ostream & i_ostream);
@@ -70,6 +71,8 @@ namespace density_tests
 
     void spinlocking_heterogeneous_queue_samples(std::ostream & i_ostream);
     void spinlocking_heterogeneous_queue_basic_tests(std::ostream & i_ostream);
+
+    void common_queue_regression_tests(std::ostream & i_ostream);
 
     void load_unload_tests(std::ostream & i_ostream);
 
@@ -238,6 +241,7 @@ void do_tests(const TestSettings & i_settings, std::ostream & i_ostream, uint32_
     {
         heterogeneous_queue_samples(i_ostream);
         heterogeneous_queue_basic_tests(i_ostream);
+        common_queue_regression_tests(i_ostream);
     }
 
     if (i_settings.should_run("conc_queue"))
@@ -245,6 +249,7 @@ void do_tests(const TestSettings & i_settings, std::ostream & i_ostream, uint32_
         conc_heterogeneous_queue_samples(i_ostream);
         conc_heterogeneous_queue_basic_tests(i_ostream);
         conc_heter_queue_regression_tests(i_ostream);
+        conc_queue_take_all_tests(i_ostream);
         conc_queue_wait_tests(i_ostream);
     }
 

@@ -54,7 +54,7 @@
       (address), ::density::detail::ConstSizeT<(constexpr_alignment)>::value))
 #elif defined(__GNUC__)
 #define DENSITY_ASSUME_ALIGNED(address, constexpr_alignment)                                       \
-    __builtin_assume_aligned(address, constexpr_alignment)
+    ((void)__builtin_assume_aligned(address, constexpr_alignment))
 #else
 #define DENSITY_ASSUME_ALIGNED(address, constexpr_alignment)                                       \
     DENSITY_ASSUME((uintptr_t(address) & ((constexpr_alignment)-1)) == 0)

@@ -15,7 +15,7 @@ namespace density
 {
     namespace detail
     {
-        /** Mutex with a condition variable, used by conc_heter_queue. All the functions but lock require the mutex to be
+        /** \internal Mutex with a condition variable, used by conc_heter_queue. All the functions but lock require the mutex to be
             already locked by the calling thread. */
         class WaitableMutex
         {
@@ -29,18 +29,38 @@ namespace density
                 another thread may consume the element and destroy the queue. */
             void notify_one() noexcept
             {
-                if (m_waiting_count != 0)
+                /* A thread that wants all the elements may be not able to take them, even if there is one. If it was the
+                    only one to be woken, another thread that could consume the element would continue to sleep. */
+                if (m_waiting_for_all_count != 0)
+                    m_condition.notify_all();
+                else if (m_waiting_count != 0)
                     m_condition.notify_one();
             }
 
-            /** Invokes i_predicate until it returns true. Before every other try waits for a notification. */
-            template <typename PREDICATE> void wait(PREDICATE i_predicate) noexcept
+            /** Wakes the threads waiting between begin_wait_for_all and end_wait_for_all, if any. */
+            void notify_waiting_for_all() noexcept
+            {
+                if (m_waiting_for_all_count != 0)
+                    m_condition.notify_all();
+            }
+
+            /** Wakes all the waiting threads. */
+            void notify_all() noexcept { m_condition.notify_all(); }
+
+            /** Must be called before waiting for something else than a single element. See notify_one. */
+            void begin_wait_for_all() noexcept { m_waiting_for_all_count++; }
+
+            void end_wait_for_all() noexcept { m_waiting_for_all_count--; }
+
+            /** Invokes i_predicate until it returns true. Before every other try waits for a notification. Returns true. */
+            template <typename PREDICATE> bool wait(PREDICATE i_predicate) noexcept
             {
                 std::unique_lock<std::mutex> lock(m_mutex, std::adopt_lock);
                 m_waiting_count++;
                 m_condition.wait(lock, i_predicate);
                 m_waiting_count--;
                 lock.release();
+                return true;
             }
 
             /** Like wait, but gives up at the specified time. Returns the last result of i_predicate. */
@@ -68,12 +88,13 @@ namespace density
                   [&](std::chrono::steady_clock::time_point i_deadline) {
                       return wait_until(i_deadline, i_predicate);
                   },
-                  [&] { wait(i_predicate); });
+                  [&] { return wait(i_predicate); });
             }
 
           private:
             std::mutex              m_mutex;
-            size_t                  m_waiting_count = 0;
+            size_t                  m_waiting_count         = 0;
+            size_t                  m_waiting_for_all_count = 0; // these threads are also in m_waiting_count
             std::condition_variable m_condition; // the last, because it is used only by the waiting threads
         };
     } // namespace detail
@@ -114,10 +135,24 @@ namespace density
 
         - Every element wakes one of the waiting threads. The order in which they are woken is unspecified, and an element may
             be consumed by a thread that was not waiting. In this case the woken thread waits again.
-        - A thread that waits without a timeout can be stopped only by an element. To terminate a group of consumers, push for
-            each of them an element of a type reserved for this purpose.
+        - \ref close ends the waits. After it has been called, these functions return an empty consume only if the queue is empty,
+            and they do it without waiting. So a group of consumers can process all the elements and then terminate:
+
+        \snippet conc_queue_examples.cpp conc_heter_queue close example 1
+
         - The queue must not be destroyed, moved or swapped while a thread is waiting.
-        - If no thread is waiting, the additional cost of a put is a comparison. */
+        - If no thread is waiting, the additional cost of a put is a comparison.
+
+        Taking all the elements
+        --------------------------
+        A consume locks the mutex once or twice for every element. A consumer that can process many elements at once should
+        use \ref try_take_all or \ref take_all, that lock the mutex only once: in constant time they move all the elements to an
+        heter_queue. Then the consumer can process them without locking anything, while the other threads use this queue.
+
+        \snippet conc_queue_examples.cpp conc_heter_queue take_all example 1
+
+        The elements that are being put or consumed by a reentrant operation can't be moved, so the elements can be taken only
+        when no reentrant operation is in progress. */
     template <typename RUNTIME_TYPE = runtime_type<>, typename ALLOCATOR_TYPE = default_allocator>
     class conc_heter_queue
     {
@@ -168,7 +203,11 @@ namespace density
                 This constructor does not allocate memory and never throws.
 
         \snippet conc_queue_examples.cpp conc_heter_queue default_construct example 1 */
-        conc_heter_queue() noexcept = default;
+        conc_heter_queue() noexcept
+        {
+            /* Not defaulted, because in Visual Studio 2017 the constructor of std::condition_variable is not noexcept, so the
+                default constructor would be deleted. */
+        }
 
         /** Constructor with allocator parameter. The allocator is copy-constructed.
             @param i_source_allocator source used to copy-construct the allocator.
@@ -294,6 +333,134 @@ namespace density
         {
             std::lock_guard<detail::WaitableMutex> lock(m_mutex);
             m_queue.clear();
+        }
+
+        /** Closes the queue: from now on no function waits for an element.
+
+            - The threads that are waiting are woken. If there is no element for them, they get an empty result.
+            - The elements that are in the queue are not lost. The functions that wait return an empty result only if the queue
+                is empty, so the consumers can process all the remaining elements before terminating.
+            - The puts are still allowed, but nothing guarantees that there is still a consumer. The same applies to an element
+                that becomes available again because its consume is canceled.
+            - A closed queue can't be opened again. The other functions work as usual. If the queue is moved or swapped, only
+                the elements are transferred, and not the fact of being closed.
+
+            This function can be called by any thread, even many times.
+
+            <b>Complexity</b>: constant.
+            \n <b>Throws</b>: Nothing.
+
+        \snippet conc_queue_examples.cpp conc_heter_queue close example 1 */
+        void close() noexcept
+        {
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
+            m_closed = true;
+            m_mutex.notify_all();
+        }
+
+        /** Returns whether \ref close has been called.
+
+            \n <b>Throws</b>: Nothing. */
+        bool is_closed() const noexcept
+        {
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
+            return m_closed;
+        }
+
+        /** Takes all the elements, without waiting.
+            @return an heter_queue containing all the elements that were in this queue, in the same order. It is empty if this
+                queue was empty, or if a reentrant operation is in progress.
+
+            The mutex is locked only once, for a short and constant time. The elements are not moved in memory, so their addresses
+            don't change. The allocator of the returned queue is a copy of the one of this queue.
+
+            The reentrant puts and consumes that have been started, but not committed or canceled yet, are bound to this queue. While
+            there is at least one of them, in any thread, this function returns an empty queue and has no effect. A consumer that
+            uses try_take_all periodically will find the elements the next time. Otherwise use take_all, that waits.
+
+            \pre The behavior is undefined if this thread has a pending non-reentrant operation on this queue.
+
+            <b>Complexity</b>: constant.
+            \n <b>Effects on iterators</b>: any iterator is invalidated
+            \n <b>Throws</b>: nothing, if the copy constructor of the allocator doesn't.
+
+            \snippet conc_queue_examples.cpp conc_heter_queue try_take_all example 1 */
+        heter_queue<RUNTIME_TYPE, ALLOCATOR_TYPE>
+          try_take_all() noexcept(std::is_nothrow_copy_constructible<allocator_type>::value)
+        {
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
+            InnerQueue                             elements(m_queue.get_allocator_ref());
+            take_all_impl(elements);
+            return elements;
+        }
+
+        /** Takes all the elements, waiting until there is at least one and no reentrant operation is in progress.
+            @return an heter_queue containing all the elements that were in this queue, in the same order. It is empty only if this
+                queue is empty and \ref close has been called.
+
+            See try_take_all for the details. If the other threads always have a reentrant operation in progress, this function may
+            wait for a long time.
+
+            \pre The behavior is undefined if this thread has a pending operation on this queue, reentrant or not.
+
+            \n <b>Throws</b>: nothing, if the copy constructor of the allocator doesn't.
+
+            \snippet conc_queue_examples.cpp conc_heter_queue take_all example 1 */
+        heter_queue<RUNTIME_TYPE, ALLOCATOR_TYPE>
+          take_all() noexcept(std::is_nothrow_copy_constructible<allocator_type>::value)
+        {
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
+            InnerQueue                             elements(m_queue.get_allocator_ref());
+            m_mutex.begin_wait_for_all();
+            m_mutex.wait([&] { return take_all_impl(elements); });
+            m_mutex.end_wait_for_all();
+            return elements;
+        }
+
+        /** Like take_all, but waits at most for the specified duration.
+            @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
+            @return an heter_queue containing all the elements. It is empty if they could not be taken before the timeout, or
+                before the queue was closed.
+
+            See take_all for the preconditions.
+
+            \n <b>Throws</b>: nothing, if the copy constructor of the allocator doesn't.
+
+            \snippet conc_queue_examples.cpp conc_heter_queue try_take_all_for example 1 */
+        template <typename REP, typename PERIOD>
+        heter_queue<RUNTIME_TYPE, ALLOCATOR_TYPE>
+          try_take_all_for(const std::chrono::duration<REP, PERIOD> & i_timeout) noexcept(
+            std::is_nothrow_copy_constructible<allocator_type>::value)
+        {
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
+            InnerQueue                             elements(m_queue.get_allocator_ref());
+            m_mutex.begin_wait_for_all();
+            m_mutex.wait_for(i_timeout, [&] { return take_all_impl(elements); });
+            m_mutex.end_wait_for_all();
+            return elements;
+        }
+
+        /** Like take_all, but waits at most until the specified time.
+            @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
+            @return an heter_queue containing all the elements. It is empty if they could not be taken before i_deadline, or
+                before the queue was closed.
+
+            See take_all for the preconditions.
+
+            \n <b>Throws</b>: nothing, if the copy constructor of the allocator doesn't.
+
+            \snippet conc_queue_examples.cpp conc_heter_queue try_take_all_until example 1 */
+        template <typename CLOCK, typename DURATION>
+        heter_queue<RUNTIME_TYPE, ALLOCATOR_TYPE> try_take_all_until(
+          const std::chrono::time_point<CLOCK, DURATION> &
+            i_deadline) noexcept(std::is_nothrow_copy_constructible<allocator_type>::value)
+        {
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
+            InnerQueue                             elements(m_queue.get_allocator_ref());
+            m_mutex.begin_wait_for_all();
+            m_mutex.wait_until(i_deadline, [&] { return take_all_impl(elements); });
+            m_mutex.end_wait_for_all();
+            return elements;
         }
 
         /** Move-only class template that can be bound to a put transaction, otherwise it's empty.
@@ -652,15 +819,17 @@ namespace density
             \snippet conc_queue_examples.cpp conc_heter_queue consume_operation move_construct example 1 */
             consume_operation(consume_operation && i_source) noexcept = default;
 
-            /** Move assignment. The source is left empty.
+            /** Move assignment. If this object is not empty, the operation is canceled like in the destructor.
+                The source is left empty.
 
             \snippet conc_queue_examples.cpp conc_heter_queue consume_operation move_assign example 1 */
             consume_operation & operator=(consume_operation && i_source) noexcept
             {
                 if (this != &i_source)
                 {
-                    /* The assignment of m_consume_operation ends the previous operation, if any, so it must be done
-                        before unlocking the mutex. */
+                    if (!empty())
+                        cancel(); // this unlocks the mutex
+
                     m_consume_operation = std::move(i_source.m_consume_operation);
                     m_lock              = std::move(i_source.m_lock);
                 }
@@ -1148,7 +1317,7 @@ namespace density
         }
 
         /** Starts a consume operation, waiting until there is an element to consume.
-            @return a non-empty consume_operation
+            @return a consume_operation which is empty only if the queue is empty and \ref close has been called
 
             The consume must be committed for it to have effect.
             The mutex is unlocked during the wait, but like for any non-reentrant operation it is locked until the returned
@@ -1163,13 +1332,16 @@ namespace density
         {
             std::unique_lock<detail::WaitableMutex> lock(m_mutex);
             typename InnerQueue::consume_operation consume;
-            m_mutex.wait([&] { return m_queue.try_start_consume(consume); });
+            m_mutex.wait([&] { return m_queue.try_start_consume(consume) || m_closed; });
+            if (consume.empty())
+                lock.unlock();
             return consume_operation(PrivateType(), std::move(lock), std::move(consume));
         }
 
         /** Tries to start a consume operation, waiting at most for the specified duration if the queue is empty.
             @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
-            @return a consume_operation which is empty if no element was available before the timeout
+            @return a consume_operation which is empty if no element was available before the timeout, or before the queue
+                was closed
 
             See start_consume for the preconditions.
 
@@ -1182,14 +1354,17 @@ namespace density
         {
             std::unique_lock<detail::WaitableMutex> lock(m_mutex);
             typename InnerQueue::consume_operation consume;
-            if (!m_mutex.wait_for(i_timeout, [&] { return m_queue.try_start_consume(consume); }))
+            m_mutex.wait_for(
+              i_timeout, [&] { return m_queue.try_start_consume(consume) || m_closed; });
+            if (consume.empty())
                 lock.unlock();
             return consume_operation(PrivateType(), std::move(lock), std::move(consume));
         }
 
         /** Tries to start a consume operation, waiting at most until the specified time if the queue is empty.
             @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
-            @return a consume_operation which is empty if no element was available before i_deadline
+            @return a consume_operation which is empty if no element was available before i_deadline, or before the queue
+                was closed
 
             See start_consume for the preconditions.
 
@@ -1202,7 +1377,9 @@ namespace density
         {
             std::unique_lock<detail::WaitableMutex> lock(m_mutex);
             typename InnerQueue::consume_operation consume;
-            if (!m_mutex.wait_until(i_deadline, [&] { return m_queue.try_start_consume(consume); }))
+            m_mutex.wait_until(
+              i_deadline, [&] { return m_queue.try_start_consume(consume) || m_closed; });
+            if (consume.empty())
                 lock.unlock();
             return consume_operation(PrivateType(), std::move(lock), std::move(consume));
         }
@@ -1416,6 +1593,7 @@ namespace density
                 DENSITY_ASSERT(!empty());
                 std::lock_guard<detail::WaitableMutex> lock(m_queue->m_mutex);
                 m_put_transaction.commit();
+                m_queue->end_reentrant_operation();
                 m_queue->m_mutex.notify_one();
                 m_queue = nullptr;
             }
@@ -1436,6 +1614,7 @@ namespace density
                 DENSITY_ASSERT(!empty());
                 std::lock_guard<detail::WaitableMutex> lock(m_queue->m_mutex);
                 m_put_transaction.cancel();
+                m_queue->end_reentrant_operation();
                 m_queue = nullptr;
             }
 
@@ -1515,7 +1694,7 @@ namespace density
                 }
             }
 
-            /** \internal - private function, usable only within the library */
+            /** \internal - private function, usable only within the library. The mutex must be locked. */
             reentrant_put_transaction(
               PrivateType,
               conc_heter_queue * i_queue,
@@ -1523,6 +1702,7 @@ namespace density
                 i_put_transaction) noexcept
                 : m_queue(i_queue), m_put_transaction(std::move(i_put_transaction))
             {
+                i_queue->m_reentrant_operation_count++;
             }
 
           private:
@@ -1572,7 +1752,8 @@ namespace density
             \snippet conc_queue_examples.cpp conc_heter_queue reentrant_consume_operation move_construct example 1 */
             reentrant_consume_operation(reentrant_consume_operation && i_source) noexcept = default;
 
-            /** Move assignment. The source is left empty.
+            /** Move assignment. If this object is not empty, the operation is canceled like in the destructor.
+                The source is left empty.
 
             \snippet conc_queue_examples.cpp conc_heter_queue reentrant_consume_operation move_assign example 1 */
             reentrant_consume_operation &
@@ -1580,10 +1761,8 @@ namespace density
             {
                 if (this != &i_source)
                 {
-                    // the assignment of m_consume_operation ends the previous operation, if any
-                    std::unique_lock<detail::WaitableMutex> lock;
                     if (!empty())
-                        lock = std::unique_lock<detail::WaitableMutex>(m_queue->m_mutex);
+                        cancel(); // this locks the mutex
 
                     m_consume_operation = std::move(i_source.m_consume_operation);
                     m_queue             = i_source.m_queue;
@@ -1626,7 +1805,7 @@ namespace density
             /** Returns a pointer to the target queue if a transaction is bound, otherwise returns nullptr
 
                 \snippet conc_queue_examples.cpp conc_heter_queue reentrant_consume_operation queue example 1 */
-            conc_heter_queue * queue() const noexcept { return m_queue; }
+            conc_heter_queue * queue() const noexcept { return empty() ? nullptr : m_queue; }
 
             /** Destroys the element, making the consume irreversible. This comnsume_operation becomes empty.
 
@@ -1641,6 +1820,7 @@ namespace density
                 DENSITY_ASSERT(!empty());
                 std::lock_guard<detail::WaitableMutex> lock(m_queue->m_mutex);
                 m_consume_operation.commit();
+                m_queue->end_reentrant_operation();
             }
 
             /** Destroys the element, making the consume irreversible. This comnsume_operation becomes empty.
@@ -1665,6 +1845,7 @@ namespace density
                 DENSITY_ASSERT(!empty());
                 std::lock_guard<detail::WaitableMutex> lock(m_queue->m_mutex);
                 m_consume_operation.commit_nodestroy();
+                m_queue->end_reentrant_operation();
             }
 
             /** Cancel the operation. This reentrant_consume_operation becomes empty.
@@ -1682,6 +1863,7 @@ namespace density
                 DENSITY_ASSERT(!empty());
                 std::lock_guard<detail::WaitableMutex> lock(m_queue->m_mutex);
                 m_consume_operation.cancel();
+                m_queue->end_reentrant_operation();
                 m_queue->m_mutex.notify_one(); // the element is available again
             }
 
@@ -1728,13 +1910,15 @@ namespace density
                 return m_consume_operation.template element<COMPLETE_ELEMENT_TYPE>();
             }
 
-            /** \internal - private function, usable only within the library */
+            /** \internal - private function, usable only within the library. The mutex must be locked. */
             reentrant_consume_operation(
               PrivateType,
               conc_heter_queue *                                  i_queue,
               typename InnerQueue::reentrant_consume_operation && i_consume_operation) noexcept
                 : m_queue(i_queue), m_consume_operation(std::move(i_consume_operation))
             {
+                if (!empty())
+                    i_queue->m_reentrant_operation_count++;
             }
 
             /** \internal - private function, usable only within the library */
@@ -1751,8 +1935,13 @@ namespace density
                     be locked in any case. No thread has to be notified for the canceled element: this consume can't fail,
                     so the number of available elements does not increase. */
                 std::lock_guard<detail::WaitableMutex> lock(i_queue->m_mutex);
-                m_queue = i_queue;
-                return m_queue->m_queue.try_start_reentrant_consume(m_consume_operation);
+                bool const                             was_empty = empty();
+                m_queue                                          = i_queue;
+                bool const result = m_queue->m_queue.try_start_reentrant_consume(m_consume_operation);
+                DENSITY_ASSERT_INTERNAL(was_empty || result);
+                if (was_empty && result)
+                    m_queue->m_reentrant_operation_count++;
+                return result;
             }
 
           private:
@@ -1956,7 +2145,7 @@ namespace density
         }
 
         /** Starts a reentrant consume operation, waiting until there is an element to consume.
-            @return a non-empty reentrant_consume_operation
+            @return a reentrant_consume_operation which is empty only if the queue is empty and \ref close has been called
 
             The consume must be committed for it to have effect.
             The mutex is locked only when the operation starts and when it is committed or canceled, so in the meanwhile the
@@ -1971,13 +2160,14 @@ namespace density
         {
             std::lock_guard<detail::WaitableMutex> lock(m_mutex);
             typename InnerQueue::reentrant_consume_operation consume;
-            m_mutex.wait([&] { return m_queue.try_start_reentrant_consume(consume); });
+            m_mutex.wait([&] { return m_queue.try_start_reentrant_consume(consume) || m_closed; });
             return reentrant_consume_operation(PrivateType(), this, std::move(consume));
         }
 
         /** Tries to start a reentrant consume operation, waiting at most for the specified duration if the queue is empty.
             @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
-            @return a reentrant_consume_operation which is empty if no element was available before the timeout
+            @return a reentrant_consume_operation which is empty if no element was available before the timeout, or before
+                the queue was closed
 
             See start_reentrant_consume for the preconditions.
 
@@ -1990,13 +2180,15 @@ namespace density
         {
             std::lock_guard<detail::WaitableMutex> lock(m_mutex);
             typename InnerQueue::reentrant_consume_operation consume;
-            m_mutex.wait_for(i_timeout, [&] { return m_queue.try_start_reentrant_consume(consume); });
+            m_mutex.wait_for(
+              i_timeout, [&] { return m_queue.try_start_reentrant_consume(consume) || m_closed; });
             return reentrant_consume_operation(PrivateType(), this, std::move(consume));
         }
 
         /** Tries to start a reentrant consume operation, waiting at most until the specified time if the queue is empty.
             @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
-            @return a reentrant_consume_operation which is empty if no element was available before i_deadline
+            @return a reentrant_consume_operation which is empty if no element was available before i_deadline, or before
+                the queue was closed
 
             See start_reentrant_consume for the preconditions.
 
@@ -2009,14 +2201,46 @@ namespace density
         {
             std::lock_guard<detail::WaitableMutex> lock(m_mutex);
             typename InnerQueue::reentrant_consume_operation consume;
-            m_mutex.wait_until(i_deadline, [&] { return m_queue.try_start_reentrant_consume(consume); });
+            m_mutex.wait_until(
+              i_deadline, [&] { return m_queue.try_start_reentrant_consume(consume) || m_closed; });
             return reentrant_consume_operation(PrivateType(), this, std::move(consume));
+        }
+
+      private:
+        /** Must be called with the mutex locked, when a reentrant put or consume is committed or canceled. */
+        void end_reentrant_operation() noexcept
+        {
+            DENSITY_ASSERT_INTERNAL(m_reentrant_operation_count > 0);
+            if (--m_reentrant_operation_count == 0)
+                m_mutex.notify_waiting_for_all();
+        }
+
+        /** Takes all the elements, if possible. The mutex must be locked, and o_elements must be empty.
+            @return whether it is useless to wait, because the elements have been taken or the queue is closed and empty */
+        bool take_all_impl(InnerQueue & o_elements) noexcept
+        {
+            if (m_queue.empty())
+                return m_closed;
+
+            /* The reentrant operations have a pointer to their element, that would be moved to o_elements. When they end they
+                modify the queue that contains it: they know only this queue, and the mutex does not protect o_elements. */
+            if (m_reentrant_operation_count != 0)
+                return false;
+
+            swap(o_elements, m_queue);
+            return true;
         }
 
       private:
         // in this order the members used by every operation are contiguous
         InnerQueue                    m_queue;
         mutable detail::WaitableMutex m_mutex;
+
+        /** Number of reentrant puts and consumes started, but not committed or canceled yet. Protected by m_mutex. */
+        size_t m_reentrant_operation_count = 0;
+
+        /** Whether close has been called. Protected by m_mutex. */
+        bool m_closed = false;
     };
 
 

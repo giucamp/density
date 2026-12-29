@@ -76,7 +76,11 @@ namespace density
               element had already been consumed by another thread, otherwise that consumer would have found it.
 
             In some cases an element is committed, but the consumers can't reach it yet: see has_hidden_elements. In this case
-            the consumer that has been woken doesn't sleep until it can reach the element. */
+            the consumer that has been woken doesn't sleep until it can reach the element.
+
+            When the queue is closed all the waiting threads are notified. After the notification they see m_closed, because it is
+            set before incrementing m_notification_count. They read it before looking for an element, so if they don't find any
+            element after having seen it, all the elements put before the call to close have already been consumed. */
         template <typename ALLOCATOR_TYPE, typename QUEUE_HEAD>
         class LFQueue_Waiting<ALLOCATOR_TYPE, QUEUE_HEAD, waiting_enabled> : protected QUEUE_HEAD
         {
@@ -131,7 +135,20 @@ namespace density
                 queue->notify_one();
             }
 
-            /** Starts a consume, waiting until there is an element. i_consume must be empty. */
+            void close_impl() noexcept
+            {
+                m_closed.store(true);
+                {
+                    std::lock_guard<std::mutex> lock(m_mutex);
+                    m_notification_count++;
+                }
+                m_condition.notify_all();
+            }
+
+            bool is_closed_impl() const noexcept { return m_closed.load(); }
+
+            /** Starts a consume, waiting until there is an element. i_consume must be empty. After the call it is still empty only
+                if the queue is closed and has no elements. */
             void wait_consume(Consume & i_consume) noexcept
             {
                 if (!try_consume(i_consume))
@@ -162,7 +179,7 @@ namespace density
                              return wait_consume_slow(
                                i_consume, Deadline<Clock, Clock::duration>{i_deadline});
                          },
-                         [&] { wait_consume_slow(i_consume, NoDeadline()); });
+                         [&] { return wait_consume_slow(i_consume, NoDeadline()); });
             }
 
           private:
@@ -232,11 +249,12 @@ namespace density
                 for (;;)
                 {
                     auto const notification_count = m_notification_count.load();
+                    bool const closed             = m_closed.load();
                     if (try_consume(i_consume))
                         break;
 
                     hidden_elements = this->has_hidden_elements(i_consume.m_control);
-                    if (expired)
+                    if (expired || (closed && !hidden_elements))
                         break;
 
                     if (hidden_elements)
@@ -273,6 +291,9 @@ namespace density
 
             /** Number of notifications sent to the waiting threads. It is modified only when m_mutex is locked. */
             std::atomic<size_t> m_notification_count{0};
+
+            /** Whether close_impl has been called */
+            std::atomic<bool> m_closed{false};
 
             std::mutex              m_mutex;
             std::condition_variable m_condition;

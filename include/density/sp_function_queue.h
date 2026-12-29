@@ -427,7 +427,7 @@ namespace density
         /** If the queue is not empty, invokes the first function object of the queue and then deletes it
             from the queue. Otherwise no operation is performed.
 
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an density::optional that contains the value returned by the callable object, or
                 an empty density::optional in case the queue was empty.
@@ -454,7 +454,7 @@ namespace density
             does not need to pin page. For this reason this overload of try_consume is much faster than the other.
 
             @param i_consume object to use for the consume operation
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
                 an empty optional in case the queue was empty.
@@ -476,7 +476,7 @@ namespace density
         /** If the queue is not empty, invokes the first function object of the queue and then deletes it
             from the queue. Otherwise no operation is performed.
 
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an density::optional that contains the value returned by the callable object, or
                 an empty density::optional in case the queue was empty.
@@ -503,7 +503,7 @@ namespace density
             does not need to pin page. For this reason this overload of try_reentrant_consume is much faster than the other.
 
             @param i_consume object to use for the consume operation
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
                 an empty optional in case the queue was empty.

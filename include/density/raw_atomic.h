@@ -141,7 +141,7 @@ namespace density
         \n The variable must be aligned to the alignment of its type. With msvc on x86 this must be requested with alignas for the
             local 64-bit variables, that otherwise may be aligned only to 4 bytes.
         <table>
-        <caption id="multi_row">Availability</caption>
+        <caption>Availability</caption>
         <tr>
             <th style="width:130px">Compiler</th>
             <th style="width:130px">Platform</th>
@@ -180,7 +180,7 @@ namespace density
         \n The variable must be aligned to the alignment of its type. With msvc on x86 this must be requested with alignas for the
             local 64-bit variables, that otherwise may be aligned only to 4 bytes.
         <table>
-        <caption id="multi_row">Availability</caption>
+        <caption>Availability</caption>
         <tr>
             <th style="width:130px">Compiler</th>
             <th style="width:130px">Platform</th>
@@ -220,7 +220,7 @@ namespace density
         \n The variable must be aligned to the alignment of its type. With msvc on x86 this must be requested with alignas for the
             local 64-bit variables, that otherwise may be aligned only to 4 bytes.
         <table>
-        <caption id="multi_row">Availability</caption>
+        <caption>Availability</caption>
         <tr>
             <th style="width:130px">Compiler</th>
             <th style="width:130px">Platform</th>
@@ -262,7 +262,7 @@ namespace density
         \n The variable must be aligned to the alignment of its type. With msvc on x86 this must be requested with alignas for the
             local 64-bit variables, that otherwise may be aligned only to 4 bytes.
         <table>
-        <caption id="multi_row">Availability</caption>
+        <caption>Availability</caption>
         <tr>
             <th style="width:130px">Compiler</th>
             <th style="width:130px">Platform</th>
@@ -567,7 +567,7 @@ namespace density
         \n The variable must be aligned to the alignment of its type. With msvc on x86 this must be requested with alignas for the
             local 64-bit variables, that otherwise may be aligned only to 4 bytes.
         <table>
-        <caption id="multi_row">Availability</caption>
+        <caption>Availability</caption>
         <tr>
             <th style="width:130px">Compiler</th>
             <th style="width:130px">Platform</th>
@@ -612,7 +612,7 @@ namespace density
         \n The variable must be aligned to the alignment of its type. With msvc on x86 this must be requested with alignas for the
             local 64-bit variables, that otherwise may be aligned only to 4 bytes.
         <table>
-        <caption id="multi_row">Availability</caption>
+        <caption>Availability</caption>
         <tr>
             <th style="width:130px">Compiler</th>
             <th style="width:130px">Platform</th>

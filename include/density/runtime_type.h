@@ -320,7 +320,7 @@ namespace density
         }
     };
 
-    /** Destroys an instance of the target type, and returns the address of the complete type. The target type
+    /** Destroys an instance of the target type. The target type
         must satisfy the requirements of [Destructible](https://en.cppreference.com/w/cpp/named_req/Destructible). */
     class f_destroy
     {
@@ -334,8 +334,7 @@ namespace density
         /** Destroys an instance of the target type.
             @param i_object pointer to the object to destroy. Can't be null. If the dynamic type of the
                 pointed object is not the target type (assigned by the function make), the behavior is
-                undefined.
-            @return The address of the complete object that has been destroyed. */
+                undefined. */
         void operator()(void * i_object) const noexcept { return (*m_function)(i_object); }
 
       private:
@@ -1038,7 +1037,7 @@ namespace density
         }
 
         /** Returns whether the target type of this runtime_type is exactly the one specified in the
-            template parameter. Equivalent to <code>*this == runtime_type::make<TARGET_TYPE>()<&code> 
+            template parameter. Equivalent to <code>*this == runtime_type::make<TARGET_TYPE>()</code> 
             
             \b Throws: nothing. 
             

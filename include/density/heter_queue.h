@@ -121,7 +121,7 @@ namespace density
         The following table is a summary of the put functions. Functions containing <code>dyn_</code> in their name allow to put
         an element whose type is not known at compile type (they take as first argument an object of type <code>RUNTIME_TYPE</code>).
         <table>
-        <caption id="multi_row">Put functions</caption>
+        <caption>Put functions</caption>
         <tr>
             <th style="width:400px">Group</th>
             <th>Functions</th>
@@ -521,7 +521,7 @@ namespace density
 
           public:
             /** Constructs an empty put transaction */
-            put_transaction() noexcept : m_queue(nullptr) {}
+            put_transaction() noexcept : m_queue(nullptr), m_put_data() {}
 
             /** Copy construction is not allowed.
 
@@ -657,7 +657,7 @@ namespace density
                 DENSITY_ASSUME(static_cast<decltype(count_s)>(count) == count_s);
 
                 auto const elements = static_cast<ValueType *>(
-                  raw_allocate(sizeof(ValueType) * count, alignof(ValueType)));
+                  raw_allocate(detail::array_size(count, sizeof(ValueType)), alignof(ValueType)));
                 for (auto curr = elements; i_begin != i_end; ++i_begin, ++curr)
                     new (curr) ValueType(*i_begin);
                 return elements;
@@ -846,7 +846,7 @@ namespace density
             /** Constructs an empty consume_operation
 
             \snippet heter_queue_examples.cpp heter_queue consume_operation default_construct example 1 */
-            consume_operation() noexcept : m_control(nullptr) {}
+            consume_operation() noexcept : m_queue(nullptr), m_control(nullptr) {}
 
             /** Copy construction is not allowed
 
@@ -867,7 +867,8 @@ namespace density
                 i_source.m_control = nullptr;
             }
 
-            /** Move assignment. The source is left empty.
+            /** Move assignment. If this object is not empty, the operation is canceled like in the destructor.
+                The source is left empty.
 
             \snippet heter_queue_examples.cpp heter_queue consume_operation move_assign example 1 */
             consume_operation & operator=(consume_operation && i_source) noexcept
@@ -876,7 +877,7 @@ namespace density
                 {
                     if (!empty())
                     {
-                        commit();
+                        cancel();
                     }
                     m_queue            = i_source.m_queue;
                     m_control          = i_source.m_control;
@@ -1508,7 +1509,7 @@ namespace density
 
           public:
             /** Constructs an empty put transaction */
-            reentrant_put_transaction() noexcept : m_queue(nullptr) {}
+            reentrant_put_transaction() noexcept : m_queue(nullptr), m_put_data() {}
 
             /** Copy construction is not allowed.
 
@@ -1646,7 +1647,7 @@ namespace density
                 DENSITY_ASSUME(static_cast<decltype(count_s)>(count) == count_s);
 
                 auto const elements = static_cast<ValueType *>(
-                  raw_allocate(sizeof(ValueType) * count, alignof(ValueType)));
+                  raw_allocate(detail::array_size(count, sizeof(ValueType)), alignof(ValueType)));
                 for (auto curr = elements; i_begin != i_end; ++i_begin, ++curr)
                     new (curr) ValueType(*i_begin);
                 return elements;
@@ -1834,7 +1835,7 @@ namespace density
             /** Constructs an empty reentrant_consume_operation
 
             \snippet heter_queue_examples.cpp heter_queue reentrant_consume_operation default_construct example 1 */
-            reentrant_consume_operation() noexcept : m_control(nullptr) {}
+            reentrant_consume_operation() noexcept : m_queue(nullptr), m_control(nullptr) {}
 
             /** Copy construction is not allowed
 
@@ -1855,7 +1856,8 @@ namespace density
                 i_source.m_control = nullptr;
             }
 
-            /** Move assignment. The source is left empty.
+            /** Move assignment. If this object is not empty, the operation is canceled like in the destructor.
+                The source is left empty.
 
             \snippet heter_queue_examples.cpp heter_queue reentrant_consume_operation move_assign example 1 */
             reentrant_consume_operation &
@@ -1865,7 +1867,7 @@ namespace density
                 {
                     if (!empty())
                     {
-                        commit();
+                        cancel();
                     }
                     m_queue            = i_source.m_queue;
                     m_control          = i_source.m_control;
@@ -2702,8 +2704,13 @@ namespace density
             if (i_alignment < min_alignment)
             {
                 i_alignment = min_alignment;
-                i_size      = uint_upper_align(i_size, min_alignment);
+                i_size      = detail::size_upper_align(i_size, min_alignment);
             }
+
+            /* These blocks never fit in a page, or do only by chance. The computations below may overflow with a huge size and,
+                if the pointers have 32 bits, with a huge alignment. */
+            if (i_size > ALLOCATOR_TYPE::page_size || i_alignment > ALLOCATOR_TYPE::page_size)
+                return external_allocate<CONTROL_BITS>(i_size, i_alignment);
 
             for (;;)
             {

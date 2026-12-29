@@ -99,7 +99,7 @@ namespace density
         This table shows all the put functions supported by sp_heter_queue:
 
         <table>
-        <caption id="multi_row">Put functions</caption>
+        <caption>Put functions</caption>
         <tr>
             <th style="width:150px">Group</th>
             <th style="width:100px">Normal</th>
@@ -651,7 +651,7 @@ namespace density
                 DENSITY_ASSUME(static_cast<decltype(count_s)>(count) == count_s);
 
                 auto const elements = static_cast<ValueType *>(
-                  raw_allocate(sizeof(ValueType) * count, alignof(ValueType)));
+                  raw_allocate(detail::array_size(count, sizeof(ValueType)), alignof(ValueType)));
                 for (auto curr = elements; i_begin != i_end; ++i_begin, ++curr)
                     new (curr) ValueType(*i_begin);
                 return elements;
@@ -780,7 +780,7 @@ namespace density
                 DENSITY_ASSUME(static_cast<decltype(count_s)>(count) == count_s);
 
                 auto const elements = static_cast<ValueType *>(try_raw_allocate(
-                  i_progress_guarantee, sizeof(ValueType) * count, alignof(ValueType)));
+                  i_progress_guarantee, detail::array_size(count, sizeof(ValueType)), alignof(ValueType)));
                 if (elements != nullptr)
                 {
                     for (auto curr = elements; i_begin != i_end; ++i_begin, ++curr)
@@ -1004,7 +1004,8 @@ namespace density
             \snippet sp_queue_examples.cpp sp_heter_queue consume_operation move_construct example 1 */
             consume_operation(consume_operation && i_source) noexcept = default;
 
-            /** Move assignment. The source is left in a valid but indeterminate state.
+            /** Move assignment. If this object is not empty, the operation is canceled like in the destructor.
+                The source is left in a valid but indeterminate state.
 
             \snippet sp_queue_examples.cpp sp_heter_queue consume_operation move_assign example 1 */
             consume_operation & operator=(consume_operation && i_source) noexcept = default;
@@ -1043,7 +1044,9 @@ namespace density
                 \snippet sp_queue_examples.cpp sp_heter_queue consume_operation queue example 1 */
             sp_heter_queue * queue() const noexcept
             {
-                return static_cast<sp_heter_queue *>(m_consume_data.m_queue);
+                return m_consume_data.empty()
+                         ? nullptr
+                         : static_cast<sp_heter_queue *>(m_consume_data.m_queue);
             }
 
             /** Destroys the element, making the consume irreversible. This comnsume_operation becomes empty.
@@ -2233,7 +2236,7 @@ namespace density
                 DENSITY_ASSUME(static_cast<decltype(count_s)>(count) == count_s);
 
                 auto const elements = static_cast<ValueType *>(
-                  raw_allocate(sizeof(ValueType) * count, alignof(ValueType)));
+                  raw_allocate(detail::array_size(count, sizeof(ValueType)), alignof(ValueType)));
                 for (auto curr = elements; i_begin != i_end; ++i_begin, ++curr)
                     new (curr) ValueType(*i_begin);
                 return elements;
@@ -2362,7 +2365,7 @@ namespace density
                 DENSITY_ASSUME(static_cast<decltype(count_s)>(count) == count_s);
 
                 auto const elements = static_cast<ValueType *>(try_raw_allocate(
-                  i_progress_guarantee, sizeof(ValueType) * count, alignof(ValueType)));
+                  i_progress_guarantee, detail::array_size(count, sizeof(ValueType)), alignof(ValueType)));
                 if (elements != nullptr)
                 {
                     for (auto curr = elements; i_begin != i_end; ++i_begin, ++curr)
@@ -2587,7 +2590,8 @@ namespace density
             \snippet sp_queue_examples.cpp sp_heter_queue reentrant_consume_operation move_construct example 1 */
             reentrant_consume_operation(reentrant_consume_operation && i_source) noexcept = default;
 
-            /** Move assignment. It is left in a valid but indeterminate state.
+            /** Move assignment. If this object is not empty, the operation is canceled like in the destructor.
+                The source is left in a valid but indeterminate state.
 
             \snippet sp_queue_examples.cpp sp_heter_queue reentrant_consume_operation move_assign example 1 */
             reentrant_consume_operation &
@@ -2629,7 +2633,9 @@ namespace density
                 \snippet sp_queue_examples.cpp sp_heter_queue reentrant_consume_operation queue example 1 */
             sp_heter_queue * queue() const noexcept
             {
-                return static_cast<sp_heter_queue *>(m_consume_data.m_queue);
+                return m_consume_data.empty()
+                         ? nullptr
+                         : static_cast<sp_heter_queue *>(m_consume_data.m_queue);
             }
 
             /** Destroys the element, making the consume irreversible. This comnsume_operation becomes empty.

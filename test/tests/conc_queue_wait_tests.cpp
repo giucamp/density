@@ -32,6 +32,10 @@ namespace density_tests
 
         common_tests<QueueNonReentrant>();
         common_tests<QueueReentrant>();
+        close_race_test<QueueNonReentrant>(4, 1000);
+        close_race_test<QueueReentrant>(4, 1000);
+        close_and_cancel_test<QueueNonReentrant, QueueReentrant>();
+        close_and_cancel_test<QueueReentrant, QueueReentrant>();
         consume_cancel_wakes_test<QueueNonReentrant, QueueNonReentrant>();
         consume_cancel_wakes_test<QueueNonReentrant, QueueReentrant>();
         consume_cancel_wakes_test<QueueReentrant, QueueReentrant>();

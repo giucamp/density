@@ -102,7 +102,13 @@
     <ClCompile Include="..\tests\aligned_allocation_tests.cpp">
       <Filter>tests</Filter>
     </ClCompile>
+    <ClCompile Include="..\tests\common_queue_regression_tests.cpp">
+      <Filter>tests</Filter>
+    </ClCompile>
     <ClCompile Include="..\tests\conc_heter_queue_regression_tests.cpp">
+      <Filter>tests</Filter>
+    </ClCompile>
+    <ClCompile Include="..\tests\conc_queue_take_all_tests.cpp">
       <Filter>tests</Filter>
     </ClCompile>
     <ClCompile Include="..\tests\conc_queue_wait_tests.cpp">

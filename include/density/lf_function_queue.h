@@ -451,7 +451,7 @@ namespace density
         /** If the queue is not empty, invokes the first function object of the queue and then deletes it
             from the queue. Otherwise no operation is performed.
 
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
                 an empty optional in case the queue was empty.
@@ -477,7 +477,7 @@ namespace density
             does not need to pin page. For this reason this overload of try_consume is much faster than the other.
 
             @param i_consume object to use for the consume operation
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
                 an empty optional in case the queue was empty.
@@ -499,7 +499,7 @@ namespace density
         /** If the queue is not empty, invokes the first function object of the queue and then deletes it
             from the queue. Otherwise no operation is performed.
 
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
                 an empty optional in case the queue was empty.
@@ -525,7 +525,7 @@ namespace density
             does not need to pin page. For this reason this overload of try_reentrant_consume is much faster than the other.
 
             @param i_consume object to use for the consume operation
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
                 an empty optional in case the queue was empty.
@@ -546,12 +546,14 @@ namespace density
         /** Waits until the queue is not empty, then invokes the first function object of the queue and deletes it from the queue.
             This function is available only if WAITING_SUPPORT is waiting_enabled.
 
-            @param i_params... parameters to be forwarded to the function object
-            @return the value returned by the function object
+            @param i_params parameters to be forwarded to the function object
+            @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
+                Otherwise the return value is an optional that contains the value returned by the callable object. It is
+                false, or an empty optional, only if the queue is empty and \ref close has been called.
 
             This function is not reentrant: if the callable object accesses in any way this queue, the behavior
             is undefined. Use lf_function_queue::reentrant_consume if you are not sure about what the callable object may do.
-            To stop a thread that waits, push a function object that tells it to terminate, for example with its return value.
+            To stop the threads that wait, use \ref close.
             See lf_heter_queue for the details about waiting.
 
             \b Throws: unspecified
@@ -561,9 +563,10 @@ namespace density
         template <
           waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
           typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
-        RET_VAL consume(PARAMS... i_params)
+        typename std::conditional<std::is_void<RET_VAL>::value, bool, optional<RET_VAL>>::type
+          consume(PARAMS... i_params)
         {
-            return consume_impl(
+            return try_consume_waited_impl(
               std::is_void<RET_VAL>(),
               m_queue.start_consume(),
               std::forward<PARAMS>(i_params)...);
@@ -573,10 +576,10 @@ namespace density
             This function is available only if WAITING_SUPPORT is waiting_enabled.
 
             @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
-                an empty optional in case the queue was empty until the timeout.
+                an empty optional in case the queue was empty until the timeout, or until it was closed.
 
             See lf_function_queue::consume for the reentrancy and the exceptions.
 
@@ -600,10 +603,10 @@ namespace density
             This function is available only if WAITING_SUPPORT is waiting_enabled.
 
             @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
-                an empty optional in case the queue was empty until the timeout.
+                an empty optional in case the queue was empty until the timeout, or until it was closed.
 
             See lf_function_queue::consume for the reentrancy and the exceptions.
 
@@ -626,11 +629,13 @@ namespace density
         /** Waits until the queue is not empty, then invokes the first function object of the queue and deletes it from the queue.
             This function is available only if WAITING_SUPPORT is waiting_enabled.
 
-            @param i_params... parameters to be forwarded to the function object
-            @return the value returned by the function object
+            @param i_params parameters to be forwarded to the function object
+            @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
+                Otherwise the return value is an optional that contains the value returned by the callable object. It is
+                false, or an empty optional, only if the queue is empty and \ref close has been called.
 
             This function is reentrant: the callable object can access in any way this queue.
-            To stop a thread that waits, push a function object that tells it to terminate, for example with its return value.
+            To stop the threads that wait, use \ref close.
             See lf_heter_queue for the details about waiting.
 
             \b Throws: unspecified
@@ -640,9 +645,10 @@ namespace density
         template <
           waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
           typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
-        RET_VAL reentrant_consume(PARAMS... i_params)
+        typename std::conditional<std::is_void<RET_VAL>::value, bool, optional<RET_VAL>>::type
+          reentrant_consume(PARAMS... i_params)
         {
-            return consume_impl(
+            return try_consume_waited_impl(
               std::is_void<RET_VAL>(),
               m_queue.start_reentrant_consume(),
               std::forward<PARAMS>(i_params)...);
@@ -652,10 +658,10 @@ namespace density
             This function is available only if WAITING_SUPPORT is waiting_enabled.
 
             @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
-                an empty optional in case the queue was empty until the timeout.
+                an empty optional in case the queue was empty until the timeout, or until it was closed.
 
             See lf_function_queue::reentrant_consume for the reentrancy and the exceptions.
 
@@ -679,10 +685,10 @@ namespace density
             This function is available only if WAITING_SUPPORT is waiting_enabled.
 
             @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
-            @param i_params... parameters to be forwarded to the function object
+            @param i_params parameters to be forwarded to the function object
             @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
                 Otherwise the return value is an optional that contains the value returned by the callable object, or
-                an empty optional in case the queue was empty until the timeout.
+                an empty optional in case the queue was empty until the timeout, or until it was closed.
 
             See lf_function_queue::reentrant_consume for the reentrancy and the exceptions.
 
@@ -727,6 +733,34 @@ namespace density
 
         /** Returns whether this container is empty */
         bool empty() noexcept { return m_queue.empty(); }
+
+        /** Closes the queue: from now on no function waits for a callable object. The threads that are waiting are woken. The
+            callable objects that are in the queue are not lost, and can still be consumed.
+            This function is available only if WAITING_SUPPORT is waiting_enabled.
+
+            See lf_heter_queue::close for a detailed description.
+
+            \n <b>Throws</b>: Nothing.
+
+            \snippet lf_func_queue_examples.cpp lf_function_queue close example 1 */
+        template <
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        void close() noexcept
+        {
+            m_queue.close();
+        }
+
+        /** Returns whether \ref close has been called. This function is available only if WAITING_SUPPORT is waiting_enabled.
+
+            \n <b>Throws</b>: Nothing. */
+        template <
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        bool is_closed() const noexcept
+        {
+            return m_queue.is_closed();
+        }
 
       private:
         /** \internal - consume_impl - non-void return type. i_consume must be non-empty */

@@ -9,6 +9,7 @@
 
 #include "test_framework/progress.h"
 #include <assert.h>
+#include <atomic>
 #include <chrono>
 #include <complex>
 #include <density/conc_heter_queue.h>
@@ -17,6 +18,7 @@
 #include <iterator>
 #include <string>
 #include <thread>
+#include <vector>
 
 // if assert expands to nothing, some local variable becomes unused
 #if defined(_MSC_VER) && defined(NDEBUG)
@@ -237,6 +239,17 @@ namespace density_tests
                 conc_heter_queue<>::put_transaction<int> &&>::value,
               "");
             //! [conc_heter_queue put_transaction move_assign example 2]
+        }
+        {
+            //! [conc_heter_queue put_transaction swap example 1]
+            conc_heter_queue<> queue;
+            auto transaction_1 = queue.start_push(1);
+            conc_heter_queue<>::put_transaction<int> transaction_2;
+            swap(transaction_1, transaction_2);
+            assert(transaction_1.empty() && !transaction_2.empty());
+            transaction_2.commit();
+            assert(queue.try_pop() && queue.empty());
+            //! [conc_heter_queue put_transaction swap example 1]
         }
         {
             //! [conc_heter_queue put_transaction raw_allocate example 1]
@@ -809,6 +822,17 @@ namespace density_tests
                 conc_heter_queue<>::reentrant_put_transaction<int> &&>::value,
               "");
             //! [conc_heter_queue reentrant_put_transaction move_assign example 2]
+        }
+        {
+            //! [conc_heter_queue reentrant_put_transaction swap example 1]
+            conc_heter_queue<> queue;
+            auto transaction_1 = queue.start_reentrant_push(1);
+            conc_heter_queue<>::reentrant_put_transaction<int> transaction_2;
+            swap(transaction_1, transaction_2);
+            assert(transaction_1.empty() && !transaction_2.empty());
+            transaction_2.commit();
+            assert(queue.try_pop() && queue.empty());
+            //! [conc_heter_queue reentrant_put_transaction swap example 1]
         }
         {
             //! [conc_heter_queue reentrant_put_transaction raw_allocate example 1]
@@ -1593,22 +1617,130 @@ namespace density_tests
             (void)bool_2;
         }
         {
-            //! [conc_heter_queue start_consume example 1]
-            struct Stop
+            //! [conc_heter_queue close example 1]
+            conc_heter_queue<> queue;
+            std::atomic<int>   sum{0};
+
+            std::vector<std::thread> consumers;
+            for (int i = 0; i < 4; i++)
+                consumers.emplace_back([&] {
+                    // the loop ends when the queue is closed and has no more elements
+                    while (auto consume = queue.start_consume())
+                    {
+                        sum += consume.element<int>();
+                        consume.commit();
+                    }
+                });
+
+            for (int i = 1; i <= 100; i++)
+                queue.push(i);
+
+            queue.close(); // no element is lost
+            for (auto & consumer : consumers)
+                consumer.join();
+            assert(sum == 5050);
+            //! [conc_heter_queue close example 1]
+        }
+        {
+            //! [conc_heter_queue try_take_all example 1]
+            conc_heter_queue<> queue;
+            assert(queue.try_take_all().empty()); // the queue is empty
+
+            queue.push(20);
+            queue.push(std::string("hello"));
+
+            heter_queue<> elements = queue.try_take_all(); // locks the mutex once
+            assert(queue.empty());
+
+            while (auto consume = elements.try_start_consume()) // here no mutex is locked
             {
-            };
+                if (consume.complete_type().is<int>())
+                    assert(consume.element<int>() == 20);
+                else
+                    assert(consume.element<std::string>() == "hello");
+                consume.commit();
+            }
+
+            // while a reentrant operation is in progress the elements can't be taken
+            queue.push(1);
+            auto put = queue.start_reentrant_push(2);
+            assert(queue.try_take_all().empty());
+            put.commit();
+            assert(!queue.try_take_all().empty());
+            //! [conc_heter_queue try_take_all example 1]
+        }
+        {
+            //! [conc_heter_queue take_all example 1]
             conc_heter_queue<> queue;
             int                sum = 0;
 
             std::thread consumer([&] {
                 for (;;)
                 {
-                    auto consume = queue.start_consume(); // waits until there is an element
-                    if (consume.complete_type().is<Stop>())
+                    // waits until there is an element, and takes all the elements
+                    auto elements = queue.take_all();
+                    if (elements.empty())
+                        break; // the queue has been closed
+
+                    while (auto consume = elements.try_start_consume())
                     {
+                        sum += consume.element<int>();
                         consume.commit();
-                        break;
                     }
+                }
+            });
+
+            for (int i = 1; i <= 100; i++)
+                queue.push(i);
+            queue.close();
+            consumer.join();
+            assert(sum == 5050);
+            //! [conc_heter_queue take_all example 1]
+        }
+        {
+            //! [conc_heter_queue try_take_all_for example 1]
+            conc_heter_queue<> queue;
+
+            auto elements = queue.try_take_all_for(std::chrono::milliseconds(1));
+            assert(elements.empty()); // no element in a millisecond
+
+            queue.push(42);
+            elements = queue.try_take_all_for(std::chrono::milliseconds(1));
+            assert(!elements.empty() && queue.empty());
+            //! [conc_heter_queue try_take_all_for example 1]
+        }
+        {
+            //! [conc_heter_queue try_take_all_until example 1]
+            conc_heter_queue<> queue;
+            queue.push(20);
+            queue.push(22);
+
+            // consumes all the elements that arrive in the next 5 milliseconds
+            auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
+            int        sum      = 0;
+            for (;;)
+            {
+                auto elements = queue.try_take_all_until(deadline);
+                if (elements.empty())
+                    break;
+                while (auto consume = elements.try_start_consume())
+                {
+                    sum += consume.element<int>();
+                    consume.commit();
+                }
+            }
+            assert(sum == 42);
+            //! [conc_heter_queue try_take_all_until example 1]
+        }
+        {
+            //! [conc_heter_queue start_consume example 1]
+            conc_heter_queue<> queue;
+            int                sum = 0;
+
+            std::thread consumer([&] {
+                // waits until there is an element. The consume is empty when the queue is closed and has no elements
+                while (auto consume = queue.start_consume())
+                {
                     sum += consume.element<int>();
                     consume.commit();
                 }
@@ -1616,7 +1748,7 @@ namespace density_tests
 
             queue.push(40);
             queue.push(2);
-            queue.push(Stop{});
+            queue.close();
             consumer.join();
             assert(sum == 42);
             //! [conc_heter_queue start_consume example 1]
@@ -1654,21 +1786,13 @@ namespace density_tests
         }
         {
             //! [conc_heter_queue start_reentrant_consume example 1]
-            struct Stop
-            {
-            };
             conc_heter_queue<> queue;
             int                sum = 0;
 
             std::thread consumer([&] {
-                for (;;)
+                // waits until there is an element. The consume is empty when the queue is closed and has no elements
+                while (auto consume = queue.start_reentrant_consume())
                 {
-                    auto consume = queue.start_reentrant_consume(); // waits until there is an element
-                    if (consume.complete_type().is<Stop>())
-                    {
-                        consume.commit();
-                        break;
-                    }
                     sum += consume.element<int>();
                     consume.commit();
                 }
@@ -1676,7 +1800,7 @@ namespace density_tests
 
             queue.push(40);
             queue.push(2);
-            queue.push(Stop{});
+            queue.close();
             consumer.join();
             assert(sum == 42);
             //! [conc_heter_queue start_reentrant_consume example 1]
