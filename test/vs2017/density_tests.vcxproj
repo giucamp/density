@@ -333,6 +333,7 @@
     <ClCompile Include="..\tests\sp_heterogeneous_queue_basic_tests.cpp" />
     <ClCompile Include="..\tests\type_fetaures_tests.cpp" />
     <ClCompile Include="..\tests\aligned_allocation_tests.cpp" />
+    <ClCompile Include="..\tests\conc_heter_queue_regression_tests.cpp" />
     <ClCompile Include="..\tests\lf_heter_queue_regression_tests.cpp" />
     <ClCompile Include="..\tests\user_data_stack.cpp" />
     <ClCompile Include="..\test_framework\allocator_stress_test.cpp" />

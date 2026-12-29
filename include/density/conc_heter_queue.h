@@ -569,8 +569,13 @@ namespace density
             \snippet conc_queue_examples.cpp conc_heter_queue consume_operation move_assign example 1 */
             consume_operation & operator=(consume_operation && i_source) noexcept
             {
-                m_lock              = std::move(i_source.m_lock);
-                m_consume_operation = std::move(i_source.m_consume_operation);
+                if (this != &i_source)
+                {
+                    /* The assignment of m_consume_operation ends the previous operation, if any, so it must be done
+                        before unlocking the mutex. */
+                    m_consume_operation = std::move(i_source.m_consume_operation);
+                    m_lock              = std::move(i_source.m_lock);
+                }
                 return *this;
             }
 
@@ -1129,9 +1134,18 @@ namespace density
             reentrant_put_transaction &
               operator=(reentrant_put_transaction<OTHERTYPE> && i_source) noexcept
             {
-                m_queue           = i_source.m_queue;
-                m_put_transaction = std::move(i_source.m_put_transaction);
-                i_source.m_queue  = nullptr;
+                if (
+                  this !=
+                  static_cast<void *>(
+                    &i_source)) // cast to void to allow comparing pointers to unrelated types
+                {
+                    if (!empty())
+                        cancel(); // this locks the mutex
+
+                    m_put_transaction = std::move(i_source.m_put_transaction);
+                    m_queue           = i_source.m_queue;
+                    i_source.m_queue  = nullptr;
+                }
                 return *this;
             }
 
@@ -1412,7 +1426,20 @@ namespace density
 
             \snippet conc_queue_examples.cpp conc_heter_queue reentrant_consume_operation move_assign example 1 */
             reentrant_consume_operation &
-              operator=(reentrant_consume_operation && i_source) noexcept = default;
+              operator=(reentrant_consume_operation && i_source) noexcept
+            {
+                if (this != &i_source)
+                {
+                    // the assignment of m_consume_operation ends the previous operation, if any
+                    std::unique_lock<std::mutex> lock;
+                    if (!empty())
+                        lock = std::unique_lock<std::mutex>(m_queue->m_mutex);
+
+                    m_consume_operation = std::move(i_source.m_consume_operation);
+                    m_queue             = i_source.m_queue;
+                }
+                return *this;
+            }
 
             /** Destructor: cancel the operation (if any).
 
@@ -1564,22 +1591,14 @@ namespace density
             {
                 DENSITY_ASSUME(i_queue != nullptr);
 
-                // first we take the locks, because they may throw
-                std::unique_lock<std::mutex> lock;
-                if (m_queue != nullptr)
-                {
-                    lock = std::unique_lock<std::mutex>(m_queue->m_mutex);
-                }
-                std::unique_lock<std::mutex> new_lock;
-                if (m_queue != i_queue && i_queue != nullptr)
-                {
-                    new_lock = std::unique_lock<std::mutex>(i_queue->m_mutex);
-                }
+                /* Never lock two mutexes at the same time, otherwise two threads switching between the same queues
+                    in opposite directions may deadlock. */
+                if (m_queue != i_queue && !empty())
+                    cancel();
 
-                // nothing can throw from now on
-                if (m_consume_operation)
-                    m_consume_operation.cancel();
-                lock    = std::move(new_lock);
+                /* If this object is still not empty try_start_reentrant_consume cancels the operation, so the mutex must
+                    be locked in any case. */
+                std::lock_guard<std::mutex> lock(i_queue->m_mutex);
                 m_queue = i_queue;
                 return m_queue->m_queue.try_start_reentrant_consume(m_consume_operation);
             }

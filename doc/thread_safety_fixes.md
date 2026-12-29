@@ -502,6 +502,41 @@ page. Otherwise the iteration restarts from `m_head`.
 
 ---
 
+## Bug 13 — `conc_heter_queue` was accessed without its mutex
+
+**Severity: high (memory corruption, deadlock). Affected: `conc_heter_queue`, and the reentrant consumes of
+`conc_function_queue`.**
+
+### The problem
+
+Every access to the inner queue must be done with the mutex locked, but some functions of the operations didn't:
+
+- `try_start_reentrant_consume(reentrant_consume_operation &)`: when the consume had already been used with the same
+  queue, the mutex was locked to cancel the previous operation, and unlocked before starting the new one. This is the
+  normal way to use this overload, that exists to do many consecutive consumes with the same object.
+- the same function, when the consume had been used with another queue, locked the mutexes of both the queues. Two
+  threads switching between two queues in opposite directions could deadlock.
+- the move assignments of `reentrant_consume_operation` and `reentrant_put_transaction` end the previous operation, if
+  the target is not empty, but they didn't lock the mutex.
+- the move assignment of `consume_operation` unlocked the mutex of the previous operation, and then ended it.
+
+### How it showed up
+
+`bench/queue_contention_bench.cpp` crashed, or lost some elements, with 4 or more threads doing reentrant consumes.
+ThreadSanitizer reported the race in `heter_queue::start_consume_impl`. The move assignments were found by reading the
+rest of the code. The generic tests never do a consume twice with the same `reentrant_consume_operation`.
+
+### The fix
+
+A reentrant consume used with another queue cancels the previous operation, and only then locks the mutex of the new
+queue: two mutexes are never locked together. The start of the consume is always done with the mutex locked. The move
+assignments end the previous operation with its mutex locked.
+
+`test/tests/conc_heter_queue_regression_tests.cpp` detects each of these problems on the old code. For most of them it
+locks the mutex, and checks that the function waits for it.
+
+---
+
 ## Smaller fixes
 
 - **Overflow with huge raw blocks.** `raw_allocate(size, alignment)` with a size near to the maximum of
