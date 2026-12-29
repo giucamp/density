@@ -44,7 +44,8 @@ namespace density_tests
             using Base::page_alignment;
             using Base::page_size;
 
-            StatefulAllocator() noexcept                          = default;
+            // not defaulted, because with the old compilers it would be deleted: std::make_shared is not noexcept
+            StatefulAllocator() noexcept {}
             StatefulAllocator(const StatefulAllocator &) noexcept = default;
             StatefulAllocator & operator=(const StatefulAllocator &) noexcept = default;
 
