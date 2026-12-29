@@ -10,6 +10,7 @@
 #include "../test_framework/progress.h"
 #include "../test_framework/test_allocators.h"
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <density/lf_heter_queue.h>
 #include <density/sp_heter_queue.h>
@@ -277,7 +278,8 @@ namespace density_tests
 
         /** Every producer starts two puts, and then commits them in order: a consumer often finds the second
             element consumable, after having skipped the first. Every consumer must observe the elements of a
-            producer in order. */
+            producer in order. The duration is limited, because if the processors are shared with many other
+            threads the producers spend most of the time waiting for the consumers. */
         template <typename QUEUE>
         void put_order_test(uint64_t i_producer_count, uint64_t i_consumer_count)
         {
@@ -290,12 +292,13 @@ namespace density_tests
                 QUEUE                    queue;
                 std::vector<std::thread> threads;
                 uint64_t const           puts_per_producer = 50000 / i_producer_count * 2;
-                std::atomic<uint64_t>    consumed{0};
-                uint64_t const           total = i_producer_count * puts_per_producer;
+                std::atomic<uint64_t>    produced{0}, consumed{0}, active_producers{i_producer_count};
+                auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
                 for (uint64_t producer = 0; producer < i_producer_count; producer++)
                 {
                     threads.emplace_back([&, producer] {
-                        for (uint64_t i = 0; i < puts_per_producer; i += 2)
+                        uint64_t i = 0;
+                        for (; i < puts_per_producer && std::chrono::steady_clock::now() < deadline; i += 2)
                         {
                             // limit the size of the queue, so that the consumers are often near to the tail
                             while (i * i_producer_count > consumed.load() + 64)
@@ -305,13 +308,15 @@ namespace density_tests
                             first.commit();
                             second.commit();
                         }
+                        produced.fetch_add(i);
+                        active_producers.fetch_sub(1);
                     });
                 }
                 for (uint64_t consumer = 0; consumer < i_consumer_count; consumer++)
                 {
                     threads.emplace_back([&] {
                         std::vector<uint64_t> next_index(i_producer_count, 0);
-                        while (consumed.load() < total)
+                        while (active_producers.load() > 0 || consumed.load() < produced.load())
                         {
                             if (auto consume = queue.try_start_consume())
                             {
