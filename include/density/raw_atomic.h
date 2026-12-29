@@ -138,6 +138,8 @@ namespace density
     /** Similar to <a href="http://en.cppreference.com/w/cpp/atomic/atomic_load">std::atomic_load</a> but operates on fundamental types.
         This function has a limited support: availability depends on the compiler, the target architecture, and the type of the variable.
         \n Overloads not available are declared as deleted.
+        \n The variable must be aligned to the alignment of its type. With msvc on x86 this must be requested with alignas for the
+            local 64-bit variables, that otherwise may be aligned only to 4 bytes.
         <table>
         <caption id="multi_row">Availability</caption>
         <tr>
@@ -175,6 +177,8 @@ namespace density
     /** Similar to <a href="http://en.cppreference.com/w/cpp/atomic/atomic_store">std::atomic_store</a> but operates on fundamental types.
         This function has a limited support: availability depends on the compiler, the target architecture, and the type of the variable.
         \n Overloads not available are declared as deleted.
+        \n The variable must be aligned to the alignment of its type. With msvc on x86 this must be requested with alignas for the
+            local 64-bit variables, that otherwise may be aligned only to 4 bytes.
         <table>
         <caption id="multi_row">Availability</caption>
         <tr>
@@ -213,6 +217,8 @@ namespace density
     /** Similar to <a href="http://en.cppreference.com/w/cpp/atomic/atomic/compare_exchange">std::atomic_compare_exchange_strong</a> but operates on fundamental types.
         This function has a limited support: availability depends on the compiler, the target architecture, and the type of the variable.
         \n Overloads not available are declared as deleted.
+        \n The variable must be aligned to the alignment of its type. With msvc on x86 this must be requested with alignas for the
+            local 64-bit variables, that otherwise may be aligned only to 4 bytes.
         <table>
         <caption id="multi_row">Availability</caption>
         <tr>
@@ -253,6 +259,8 @@ namespace density
     /** Similar to <a href="http://en.cppreference.com/w/cpp/atomic/atomic/compare_exchange">std::atomic_compare_exchange_weak</a> but operates on fundamental types.
         This function has a limited support: availability depends on the compiler, the target architecture, and the type of the variable.
         \n Overloads not available are declared as deleted.
+        \n The variable must be aligned to the alignment of its type. With msvc on x86 this must be requested with alignas for the
+            local 64-bit variables, that otherwise may be aligned only to 4 bytes.
         <table>
         <caption id="multi_row">Availability</caption>
         <tr>
@@ -556,6 +564,8 @@ namespace density
     /** Similar to <a href="http://en.cppreference.com/w/cpp/atomic/atomic/compare_exchange">std::atomic_compare_exchange_strong</a> but operates on fundamental types.
         This function has a limited support: availability depends on the compiler, the target architecture, and the type of the variable.
         \n Overloads not available are declared as deleted.
+        \n The variable must be aligned to the alignment of its type. With msvc on x86 this must be requested with alignas for the
+            local 64-bit variables, that otherwise may be aligned only to 4 bytes.
         <table>
         <caption id="multi_row">Availability</caption>
         <tr>
@@ -599,6 +609,8 @@ namespace density
     /** Similar to <a href="http://en.cppreference.com/w/cpp/atomic/atomic/compare_exchange">std::atomic_compare_exchange_weak</a> but operates on fundamental types.
         This function has a limited support: availability depends on the compiler, the target architecture, and the type of the variable.
         \n Overloads not available are declared as deleted.
+        \n The variable must be aligned to the alignment of its type. With msvc on x86 this must be requested with alignas for the
+            local 64-bit variables, that otherwise may be aligned only to 4 bytes.
         <table>
         <caption id="multi_row">Availability</caption>
         <tr>

@@ -98,7 +98,8 @@ namespace density_tests
         {
             for (size_t target_index : {1, 2})
             {
-                TYPE vars[4] = {i_a, i_a, i_a, i_a};
+                // on x86 msvc may align the 64-bit local variables only to 4 bytes, if it is not specified
+                alignas(TYPE) TYPE vars[4] = {i_a, i_a, i_a, i_a};
                 raw_atomic_single_thread_test_impl(&vars[target_index], i_a, i_b);
                 for (size_t index = 0; index < 4; index++)
                     DENSITY_TEST_ASSERT(vars[index] == (index == target_index ? i_b : i_a));
@@ -125,8 +126,9 @@ namespace density_tests
         /** Many threads increment the same variable: no increment must be lost */
         void raw_atomic_increment_test()
         {
-            constexpr uintptr_t increments   = 20000;
-            constexpr size_t    thread_count = 4;
+            // static, because msvc in C++14 requires the lambda to capture the local constants
+            static constexpr uintptr_t increments   = 20000;
+            static constexpr size_t    thread_count = 4;
 
             uintptr_t         counter         = 0;
             uintptr_t * const counter_pointer = &counter;
