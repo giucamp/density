@@ -18,6 +18,9 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash # with this the option pipefail is enabled
     strategy:
       fail-fast: false
       matrix:
@@ -80,7 +83,7 @@ jobs:
             test: -queue_tests_cardinality:100
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install the compiler
         if: matrix.package
@@ -89,19 +92,23 @@ jobs:
       - name: Build
         run: |
           cmake -S . -B build -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} ${{ matrix.cmake }}
-          cmake --build build --parallel
+          cmake --build build --parallel 2>&1 | tee build.log
 
       - name: Test
         env:
           TSAN_OPTIONS: halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: build/density_test -print_progress:0 ${{ matrix.test }}
+        run: build/density_test -print_progress:0 ${{ matrix.test }} 2>&1 | tee test.log
 
       - name: Build the benchmarks
         if: contains(matrix.cmake, 'Release')
         run: |
           cmake -S bench -B build_bench -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DCMAKE_BUILD_TYPE=Release
-          cmake --build build_bench --parallel
+          cmake --build build_bench --parallel 2>&1 | tee build.log
+
+      - name: Show the errors
+        if: failure()
+        run: grep -h "error:\|Assert failed\|ERROR\|SUMMARY\|fault" build.log test.log | head -8 | sed 's/^/::error::/'
 
   windows:
     name: ${{ matrix.name }}
@@ -130,7 +137,7 @@ jobs:
             test: -queue_tests_cardinality:200
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Build
         run: |
