@@ -437,8 +437,11 @@ Some details:
   `LfQueue_InvalidNextPage` (the latter had no meaning on an element).
 - If the consumer reaches the end of the queue the consume just fails, with no other check.
 - The skipped elements are read again, so their pages must remain pinned.
-- The consumer remembers up to 64 elements (`LfQueue_SkippedPuts`). If they are more, it iterates again from the
-  beginning of the queue, and consumes the element only if it is again the first consumable one.
+- The consumer remembers up to 64 skipped elements (`LfQueue_SkippedPuts`). If they are more, it does not consume the
+  element it has found: it goes on, remembering up to 64 consumable elements, and then iterates again from the
+  beginning of the queue (`start_consume_many_skipped`). The new iteration has read all the elements before a known one
+  after that was found consumable, so it can consume it. If another consumer takes it, it tries the next known one. If
+  instead it finds a consumable element that is not known, it can't go past it, so it collects the known elements again.
 - If a consume is *canceled*, its element is consumable again, but the consumers that are iterating in the
   meanwhile may have already skipped it. This can't be avoided without a version number in the control block.
 
@@ -456,10 +459,29 @@ with the capacity of the array reduced to 1 and 2.
 
 ### Cost
 
-On a machine with 32 logical cores the throughput is the same as before this fix, within the noise (from 96% to 107%, depending
-on the number of threads), even with a producer always suspended in the middle of a put. The exception is a
-queue with more than 64 puts in progress at the same time: the generic tests, that do this on purpose, take from 1.6
-to 1.9 times as long.
+On a machine with 32 logical cores the throughput is the same as before this fix, within the noise (from 96% to 107%,
+depending on the number of threads), even with a producer always suspended in the middle of a put. With one producer
+and one consumer it was measured about 3% lower after the last change described below.
+
+The exception is a queue with more than 64 puts in progress at the same time. The generic tests do this on purpose, with 64
+threads that keep many puts open. These are the median times in seconds, with multiple producers and consumers:
+
+| Test | Elements | Before the fix | First version of the fix | Now |
+|---|---|---|---|---|
+| `lf_heter_queue`, sequential, all the generic tests | 500 | 9.1 | 27.0 | 20.4 |
+| `sp_heter_queue`, first generic test | 500 | 0.2 | 1.0 | 0.6 |
+| `sp_heter_queue`, first generic test | 2000 | 5.6 (1.4 - 11.4) | 20.2 | 8.2 (6.8 - 14.6) |
+
+In the first version a consumer remembered only one consumable element. If another consumer took it in the meanwhile,
+the whole iteration had to be repeated.
+
+If the consumers are slower the queue gets longer, so these tests need more memory too: with 1000 elements the group
+`sp_queue` takes 110 seconds and 11.6 GB, against 81 seconds and 6.8 GB before the fix. **With the default 2000 elements it
+needs more than 40 GB on this machine, also without the fix.** `-queue_tests_cardinality:300` makes it complete in less than
+a minute.
+
+Note that `-only:lf_queue` alone does not run the generic tests of `lf_heter_queue`. They must be selected with all
+their names, for example `-only:lf_queue,seq_cnst,relaxed,page_def,page_256,mult-mult,mult-sing,sing-mult,sing-sing`.
 
 ---
 
