@@ -1,0 +1,130 @@
+# Benchmark of the concurrent queues under contention
+
+This document compares the blocking queue (`conc_heter_queue`), the spin-locking queue (`sp_heter_queue`) and the
+lock-free queue (`lf_heter_queue`), with different options and different levels of contention. The program is
+[bench/queue_contention_bench.cpp](../bench/queue_contention_bench.cpp).
+
+## Summary
+
+- **The lock-free queue clearly beats the blocking one** with one producer and one consumer, when the threads do some work
+  between the operations, and when consuming an element takes time.
+- **With one thread they are almost the same**: a mutex without contention costs very little.
+- **From 3 to 8 threads that do nothing else** the blocking queue is as fast as the lock-free one, or faster.
+- **With more threads than cores the default lock-free queue is the slowest**, and some operations take a very long time.
+- **`consistency_relaxed` is faster than the default** in the tests of the first table, up to 59%, except with 4 threads doing
+  other work, where they are the same. It is worth using if the order between different threads doesn't matter. With a
+  single producer and a single consumer it is slower.
+- **The spin-locking queue is the fastest in most of the tests with many threads**, but this depends on yielding
+  while it waits, which is not the default with MSVC on x86 and x64.
+
+![Throughput of the concurrent queues by number of threads](queue_contention_benchmark.png)
+
+## Results
+
+Millions of elements put and consumed per second (median of 8 executions). The best of every row is in bold.
+"Relaxed" is `lf_heter_queue` with `consistency_relaxed`; all the queues support multiple producers and multiple consumers.
+
+| Contention | Blocking | Spin-locking | Lock-free | Lock-free relaxed |
+|---|---|---|---|---|
+| **None**: 1 thread | 33.0 | 31.3 | 29.9 | **33.4** |
+| **Low**: 1 producer, 1 consumer | 6.56 | 30.2 | 58.2 | **61.5** |
+| **Low**: 4 threads, about 2 µs of other work per element (limit 2.09) | 1.57 | 1.87 | 1.94 | **1.95** |
+| **High**: 16 threads | 1.84 | **3.32** | 2.28 | 2.62 |
+| **High**: 8 producers, 8 consumers | 3.3 (*) | 4.74 | 3.69 | **4.90** |
+| **High**: 32 threads | 1.57 | **2.88** | 1.76 | 2.52 |
+| **High**: 16 threads, about 1 µs to consume an element | 0.49 | 2.54 | 2.52 | **3.13** |
+| **More threads than cores**: 128 threads | 1.57 | **3.51** | 0.60 | 0.95 |
+
+(*) Median of 30 more executions, because this result is noisy: they went from 2.89 to 4.06. The first 8 executions gave
+3.71.
+
+Other results that change a lot from an execution to another are, with one producer and one consumer, the blocking queue
+(4.94 - 8.66) and the spin-locking one (20.0 - 57.8), and with 128 threads the two lock-free
+ones (0.31 - 0.82, and 0.80 - 1.15 with `consistency_relaxed`). In the other results of the table the difference between the
+best and the worst execution is 13% or less.
+
+### Throughput by number of threads
+
+These are the values of the chart: every thread puts an element and then consumes one, with no other work (median of 5
+executions).
+
+| Threads | Blocking | Spin-locking | Lock-free | Lock-free relaxed |
+|---|---|---|---|---|
+| 1 | 33.0 | 31.3 | 29.9 | 33.2 |
+| 2 | 5.35 | 17.8 | 7.04 | 7.86 |
+| 3 | 7.83 | 13.8 | 6.01 | 6.96 |
+| 4 | 6.76 | 11.9 | 6.11 | 6.74 |
+| 6 | 5.89 | 9.50 | 5.56 | 5.75 |
+| 8 | 5.08 | 8.24 | 4.17 | 4.96 |
+| 12 | 2.02 | 3.72 | 2.54 | 2.77 |
+| 16 | 1.88 | 3.36 | 2.28 | 2.62 |
+| 24 | 1.72 | 3.21 | 2.03 | 2.58 |
+| 32 | 1.63 | 2.85 | 1.80 | 2.52 |
+| 48 | 1.50 | 3.15 | 1.19 | 1.89 |
+| 64 | 1.57 | 3.49 | 1.04 | 1.67 |
+| 128 | 1.61 | 3.48 | 0.55 | 0.86 |
+
+All the queues lose a lot between 8 and 12 threads. This CPU has two groups of 8 cores, each with its own L3 cache, and up
+to 8 threads all of them are in the first group.
+
+### Latency
+
+Duration of an operation in microseconds, median / 99th percentile. These executions are separate from the others, because
+the calls to the clock slow down the threads.
+
+| | Blocking | Spin-locking | Lock-free | Lock-free relaxed |
+|---|---|---|---|---|
+| Put, 4 threads with other work | 0.10 / 1.79 | 0.10 / 1.02 | 0.10 / 0.26 | 0.09 / 0.11 |
+| Consume, 4 threads with other work | 0.12 / 1.79 | 0.13 / 0.34 | 0.13 / 0.34 | 0.14 / 0.38 |
+| Put, 16 threads | 4.10 / 32.8 | 3.46 / 25.6 | 3.84 / 30.7 | 0.22 / 0.42 |
+| Consume, 16 threads | 4.61 / 32.8 | 0.11 / 0.74 | 0.32 / 3.84 | 4.61 / 16.4 |
+| Put, 128 threads | 8.70 / 590 | 19.5 / 262 | 0.20 / 17.4 | 0.21 / 0.80 |
+| Consume, 128 threads | 10.2 / 590 | 0.18 / 1.34 | 4.35 / 8389 | 10.2 / 557 |
+
+With 128 threads a put in 10,000 takes more than 168 ms with the lock-free queue, and
+1.4 ms with the blocking one. The lock-free queue is also unfair: the slowest thread does about
+5% of the operations of the fastest, against 68% for the blocking queue.
+
+## Effect of the options
+
+- **`consistency_relaxed`** is 12% faster with 1 thread, 15% with 16 and 43% with 32. With 16 threads the puts are much
+  faster, but the median consume is slower (see the latencies). It is slower than the default with a single producer and a
+  single consumer (46.2 against 57.0 with one thread), and when one thread does 1000 puts and then 1000 consumes (33.1
+  against 35.6).
+- **Single producer and single consumer** (`concurrency_single`): with one thread 57.0, against 29.9 of the default. With two
+  threads it is unstable, and usually slower than the default: 30.3 (27.5 - 41.3) against 58.2. The reason has
+  not been investigated.
+- **Reusing the same `consume_operation`**, instead of creating a new one every time, is 24% faster with one producer and one
+  consumer, and doesn't help with 16 threads.
+- **Elements of 256 bytes** instead of 8, with 16 threads: the blocking queue goes from 1.84 to 1.29. The others change by less
+  than 4%.
+- **Reentrant operations** of the blocking queue, with 16 threads: 0.86 instead of 1.84, because they lock the mutex twice. They are
+  better if consuming takes time (0.67 instead of 0.49), because the mutex is not locked in the meanwhile.
+- **Busy wait of the spin-locking queue**: the default yields the thread. With a pause instruction the throughput goes from
+  3.32 to 1.65 with 16 threads, and from 3.51 to 0.24 with 128. With MSVC on x86 and x64 the default is the pause.
+
+## How it was measured
+
+- AMD Ryzen 9 5950X (16 cores, 32 logical), without other load, with the `powersave` governor. Linux, gcc 15, `-O2 -DNDEBUG`.
+- One execution at a time, in random order, 150 ms each after a warm up of 60 ms (200 ms for the latencies). Up to 32 threads
+  every thread is bound to a logical core.
+- The program checks that every element is consumed exactly once: this was true in all the executions reported here. The
+  first executions of the reentrant operations of the blocking queue lost some elements, and this is how the bug 13 of
+  [thread_safety_fixes.md](thread_safety_fixes.md) was found.
+- The code has the fixes of that document up to the bug 12. The fix of the bug 13 doesn't change the throughput.
+- The elements are 8 bytes, unless specified, and the pages have the default size.
+
+Limits: this is a single machine, and the results on other CPUs, compilers and operating systems may be different. Other
+page sizes have not been measured, nor `lf_heter_queue` with only one of the two cardinalities single.
+
+To repeat a measure:
+
+```
+cmake -S bench -B build_bench -DCMAKE_BUILD_TYPE=Release
+cmake --build build_bench --target queue_contention_bench
+build_bench/queue_contention_bench lf pairs -threads:16 -pin
+```
+
+With CMake 4 add `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` to the first command.
+
+The comment at the beginning of the source file describes the queues, the workloads and the options.
