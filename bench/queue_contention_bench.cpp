@@ -14,8 +14,9 @@
     queue:      see dispatch_queue. "none" is the workload without any queue, to be subtracted from the others.
     workload:   pairs   every thread does a put and then a consume, so the queue is almost empty
                 batch   every thread does 1000 puts and then 1000 consumes
-                split   half of the threads put, the other half consume. The size of the queue is limited to 4096
+                split   some threads put, the others consume. The size of the queue is limited to 4096
     options:    -threads:N  number of threads
+                -producers:N  number of threads that put, only for split. By default they are half of the threads
                 -work:N     iterations of a dummy loop done by every thread after every put and every consume
                 -hold:N     iterations of the dummy loop done while consuming, before the commit
                 -size:N     size of the elements, 8 or 256
@@ -31,6 +32,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <density/conc_heter_queue.h>
 #include <density/heter_queue.h>
 #include <density/lf_heter_queue.h>
@@ -49,7 +51,8 @@ namespace density_bench
     struct Options
     {
         std::string m_queue, m_workload;
-        unsigned    m_threads = 1, m_work = 0, m_hold = 0, m_size = 8, m_ms = 200;
+        unsigned    m_threads = 1, m_work = 0, m_hold = 0, m_size = 8, m_ms = 200,
+                    m_producers = 0;
         bool        m_pin = false, m_latency = false;
     };
 
@@ -131,6 +134,34 @@ namespace density_bench
         template <typename FUNC> static bool consume(QUEUE & i_queue, Consume & i_consume, FUNC && i_func)
         {
             if (!i_queue.try_start_consume(i_consume))
+                return false;
+            i_func(i_consume.template element<ELEMENT>().m_value);
+            i_consume.commit();
+            return true;
+        }
+    };
+
+    /** The consumers don't use the processor when the queue is empty. The timeout is necessary only to terminate the test. */
+    template <typename QUEUE, typename ELEMENT> struct Wait : ReuseConsume<QUEUE, ELEMENT>
+    {
+        using Consume = typename QUEUE::consume_operation;
+        static bool start(QUEUE & i_queue, Consume & i_consume, std::true_type)
+        {
+            // with the lock-free queues it is faster to reuse a consume_operation, but the functions that wait return a new one
+            if (i_queue.try_start_consume(i_consume))
+                return true;
+            i_consume = i_queue.try_start_consume_for(std::chrono::milliseconds(20));
+            return !i_consume.empty();
+        }
+        static bool start(QUEUE & i_queue, Consume & i_consume, std::false_type)
+        {
+            i_consume = i_queue.try_start_consume_for(std::chrono::milliseconds(20));
+            return !i_consume.empty();
+        }
+        template <typename FUNC> static bool consume(QUEUE & i_queue, Consume & i_consume, FUNC && i_func)
+        {
+            using IsBlocking = std::is_same<QUEUE, density::conc_heter_queue<>>;
+            if (!start(i_queue, i_consume, std::integral_constant<bool, !IsBlocking::value>()))
                 return false;
             i_func(i_consume.template element<ELEMENT>().m_value);
             i_consume.commit();
@@ -223,7 +254,9 @@ namespace density_bench
         std::vector<std::thread> threads;
 
         bool const     split          = i_options.m_workload == "split";
-        unsigned const producer_count = split ? i_options.m_threads / 2 : i_options.m_threads;
+        unsigned const producer_count = !split ? i_options.m_threads
+                                               : i_options.m_producers != 0 ? i_options.m_producers
+                                                                            : i_options.m_threads / 2;
         uint64_t const batch_size     = i_options.m_workload == "batch" ? 1000 : 1;
 
         for (unsigned index = 0; index < i_options.m_threads; index++)
@@ -329,10 +362,12 @@ namespace density_bench
         std::this_thread::sleep_for(std::chrono::milliseconds(60)); // warm up
         measuring.store(true);
         auto const begin_time  = Clock::now();
+        auto const begin_cpu   = std::clock();
         auto const begin_count = consumed_so_far();
         std::this_thread::sleep_for(std::chrono::milliseconds(i_options.m_ms));
         auto const end_count = consumed_so_far();
         auto const seconds   = std::chrono::duration<double>(Clock::now() - begin_time).count();
+        auto const cpu       = static_cast<double>(std::clock() - begin_cpu) / CLOCKS_PER_SEC / seconds;
         measuring.store(false);
         stop.store(true);
         for (auto & thread : threads)
@@ -366,16 +401,18 @@ namespace density_bench
         }
 
         printf(
-          "%s %s threads=%u work=%u hold=%u size=%u mops=%.4f fairness=%.3f failed=%.4f",
+          "%s %s threads=%u producers=%u work=%u hold=%u size=%u mops=%.4f fairness=%.3f failed=%.4f cpu=%.1f",
           i_options.m_queue.c_str(),
           i_options.m_workload.c_str(),
           i_options.m_threads,
+          producer_count,
           i_options.m_work,
           i_options.m_hold,
           i_options.m_size,
           static_cast<double>(total) / seconds / 1e6,
           fastest ? static_cast<double>(slowest) / static_cast<double>(fastest) : 0.,
-          static_cast<double>(failed) / static_cast<double>((std::max)(consumed, uint64_t(1))));
+          static_cast<double>(failed) / static_cast<double>((std::max)(consumed, uint64_t(1))),
+          cpu); // average number of processors used. With msvc this is meaningless
         if (i_options.m_latency)
         {
             Histogram puts, consumes;
@@ -419,6 +456,7 @@ namespace density_bench
 
         using Lf        = lf_heter_queue<T, A, mult, mult, seq_cst>;
         using LfRelaxed = lf_heter_queue<T, A, mult, mult, relaxed>;
+        using LfWaiting = lf_heter_queue<T, A, mult, mult, seq_cst, waiting_enabled>;
         using Sp        = sp_heter_queue<T, A, mult, mult>;
         using Conc      = conc_heter_queue<T, A>;
 
@@ -441,12 +479,22 @@ namespace density_bench
             return run<Reentrant<Lf, E>>(i_options);
         if (queue == "lf_relaxed")
             return run<ReuseConsume<LfRelaxed, E>>(i_options);
+        if (queue == "lf_waiting") // no thread waits, to measure the cost of the option
+            return run<ReuseConsume<LfWaiting, E>>(i_options);
+        if (queue == "lf_wait")
+            return run<Wait<LfWaiting, E>>(i_options);
+        if (queue == "conc_wait")
+            return run<Wait<Conc, E>>(i_options);
 
         // queues that don't support all the workloads
         bool const one_thread = i_options.m_threads == 1;
         bool const one_to_one = i_options.m_workload == "split" && i_options.m_threads == 2;
         if (queue == "lf_single" && (one_thread || one_to_one))
             return run<ReuseConsume<lf_heter_queue<T, A, single, single, seq_cst>, E>>(i_options);
+        if (queue == "lf_single_waiting" && (one_thread || one_to_one))
+            return run<ReuseConsume<
+              lf_heter_queue<T, A, single, single, seq_cst, waiting_enabled>,
+              E>>(i_options);
         if (queue == "lf_single_relaxed" && (one_thread || one_to_one))
             return run<ReuseConsume<lf_heter_queue<T, A, single, single, relaxed>, E>>(i_options);
         if (queue == "unprotected" && one_thread)
@@ -478,6 +526,8 @@ int main(int argc, char * argv[])
     {
         if (sscanf(argv[i], "-threads:%u", &options.m_threads) == 1)
             continue;
+        if (sscanf(argv[i], "-producers:%u", &options.m_producers) == 1)
+            continue;
         if (sscanf(argv[i], "-work:%u", &options.m_work) == 1)
             continue;
         if (sscanf(argv[i], "-hold:%u", &options.m_hold) == 1)
@@ -499,7 +549,9 @@ int main(int argc, char * argv[])
     auto const & workload = options.m_workload;
     if (
       (workload != "pairs" && workload != "batch" && workload != "split") || options.m_threads == 0 ||
-      (workload == "split" && options.m_threads % 2 != 0) || (options.m_size != 8 && options.m_size != 256))
+      (workload == "split" && options.m_producers == 0 && options.m_threads % 2 != 0) ||
+      (options.m_producers != 0 && (workload != "split" || options.m_producers >= options.m_threads)) ||
+      (options.m_size != 8 && options.m_size != 256))
     {
         fprintf(stderr, "invalid workload, number of threads or size\n");
         return 2;

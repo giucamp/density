@@ -398,6 +398,16 @@ namespace density
             {
             }
 
+            /** Called by a consumer that has found no elements, before waiting (see LFQueue_Waiting). i_last_block is the block
+                where it has stopped, or null if the queue has no pages. Returns whether there may be some elements after it, that
+                will be reachable when another thread completes a put operation. If they have become reachable after the consumer
+                has stopped, the return value must be true anyway, because the consumer has not seen them. The tails that may
+                hide the elements to the consumers hide this function. */
+            bool has_hidden_elements(const ControlBlock * /*i_last_block*/) const noexcept
+            {
+                return false;
+            }
+
             /** Used by the put layers when the block can't be allocated in a page. */
             template <LfQueue_ProgressGuarantee PROGRESS_GUARANTEE>
             DENSITY_NO_INLINE Allocation external_allocate(

@@ -212,6 +212,21 @@ namespace density_tests
             Lf_SpMc_FuncQueue q1;
             Lf_MpSc_FuncQueue q2;
             Lf_MpMc_FuncQueue q3;
+
+            //! [lf_function_queue waiting example]
+            using Lf_Waiting_FuncQueue = lf_function_queue<
+              void(),
+              default_allocator,
+              function_standard_erasure,
+              concurrency_multiple,
+              concurrency_multiple,
+              consistency_sequential,
+              waiting_enabled>;
+
+            Lf_Waiting_FuncQueue queue;
+            queue.push([] {});
+            queue.consume(); // if the queue was empty, this function would wait
+            //! [lf_function_queue waiting example]
         }
     }
 

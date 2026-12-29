@@ -80,6 +80,14 @@ namespace density
                                     C, the A happens before C. */
     };
 
+    /** Specifies whether the consumers of a queue can wait until there is an element to consume. Used by the lock-free queues. */
+    enum waiting_support
+    {
+        waiting_disabled, /**< The consumers can't wait: if the queue is empty the consume operations fail. */
+        waiting_enabled   /**< The consumers can also wait for an element, optionally with a timeout. The put functions have a small
+                                additional cost, and wake a thread if necessary. */
+    };
+
     /** Specifies which guarantee an algorithm on a concurrent data struct provides about the progress and
         the completion of the work.
 
@@ -644,9 +652,9 @@ locking         |[conc_function_queue](\ref density::conc_function_queue) |[conc
 lock-free       |[lf_function_queue](\ref density::lf_function_queue) |[lf_heter_queue](\ref density::lf_heter_queue)|single or multiple|single or multiple
 spin-locking    |[sp_function_queue](\ref density::sp_function_queue) |[sp_heter_queue](\ref density::sp_heter_queue)|single or multiple|single or multiple
 
-The consume functions whose name begins with `try_` don't wait for an element: if the queue is empty they fail. With the locking queues a thread can
+The functions `try_consume` and `try_start_consume` don't wait for an element: if the queue is empty they fail. With the locking queues a thread can
 also wait until there is an element to consume, or until a timeout expires: see conc_function_queue::consume, conc_heter_queue::start_consume, and the
-functions with the suffixes `_for` and `_until`.
+functions with the suffixes `_for` and `_until`. The lock-free queues have the same functions if their last template argument is \ref waiting_enabled.
 
 Elements are stored linearly in memory pages, achieving a great memory locality. 
 Furthermore allocating an element most times means just adding the size to allocate to a pointer.
@@ -805,6 +813,13 @@ When dealing with a multiple producers, the tail pointer is an atomic variable. 
 When dealing with a multiple consumers, the head pointer is an atomic variable. Otherwise it is a plain variable.
 
 The class templates [lf_function_queue](classdensity_1_1lf__function__queue.html) and [lf_hetr_queue](classdensity_1_1lf__heter__queue.html) allow a further optimization with a template argument of type [consistency_model](namespacedensity.html#ad5d59321f5f1b9a040c6eb9bc500a051): by default the queue is sequential consistent (that is all threads observe the operations happening in the same order). If \ref consistency_relaxed is specified, this guarantee is removed, with a great performance benefit.
+
+The last template argument of these two class templates, of type \ref waiting_support, enables the functions that suspend the calling thread until there is an element to consume:
+
+\snippet misc_examples.cpp lf_function_queue waiting example
+
+By default they are disabled, and have no cost. If they are enabled, but no thread is waiting, a put just reads another atomic variable. If a thread is waiting, a put must wake it, so it is not lock-free.
+See the section about waiting in the documentation of lf_heter_queue.
 
 For all queues, the functions `try_consume` and `try_reentrant_consume` have 2 variants:
 

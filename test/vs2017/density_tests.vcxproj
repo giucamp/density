@@ -335,6 +335,7 @@
     <ClCompile Include="..\tests\aligned_allocation_tests.cpp" />
     <ClCompile Include="..\tests\conc_heter_queue_regression_tests.cpp" />
     <ClCompile Include="..\tests\conc_queue_wait_tests.cpp" />
+    <ClCompile Include="..\tests\lf_queue_wait_tests.cpp" />
     <ClCompile Include="..\tests\lf_heter_queue_regression_tests.cpp" />
     <ClCompile Include="..\tests\raw_atomic_tests.cpp" />
     <ClCompile Include="..\tests\user_data_stack.cpp" />
@@ -364,6 +365,9 @@
     <ClInclude Include="..\..\include\density\detail\lf_queue_tail_multiple_relaxed.h" />
     <ClInclude Include="..\..\include\density\detail\lf_queue_tail_multiple_seq_cst.h" />
     <ClInclude Include="..\..\include\density\detail\lf_queue_tail_single.h" />
+    <ClInclude Include="..\..\include\density\detail\lf_queue_waiting.h" />
+    <ClInclude Include="..\..\include\density\detail\wait_for.h" />
+    <ClInclude Include="..\tests\queue_wait_tests.h" />
     <ClInclude Include="..\..\include\density\detail\page_allocator.h" />
     <ClInclude Include="..\..\include\density\detail\page_stack.h" />
     <ClInclude Include="..\..\include\density\detail\runtime_type_internals.h" />

@@ -23,6 +23,7 @@
 #include <density/detail/lf_queue_tail_multiple_relaxed.h>
 #include <density/detail/lf_queue_tail_multiple_seq_cst.h>
 #include <density/detail/lf_queue_tail_single.h>
+#include <density/detail/lf_queue_waiting.h>
 
 namespace density
 {
@@ -46,6 +47,9 @@ namespace density
             the next one, checks again the elements it has skipped. Furthermore, in case of multiple producers and relaxed consistency
             model, for a small amount of time, during the first phase of a put transaction, the queue is truncated, so any thread can
             successfully put further elements, but those elements are not observable to any thread, even the one who did the put.
+
+        @tparam WAITING_SUPPORT Specifies whether the consumers can wait until there is an element, and not only try to consume. Must be a
+                member of density::waiting_support. The default is waiting_disabled, that has no cost.
 
         \n <b>Thread safeness</b>: A thread doing put operations and another thread doing consumes don't need to be synchronized.
                 If PROD_CARDINALITY is concurrency_multiple, multiple threads are allowed to put without any synchronization.
@@ -177,26 +181,66 @@ namespace density
             <td>Move</td>
         </tr>
         </table>
+
+        Waiting for an element
+        --------------------------
+        try_start_consume and try_start_reentrant_consume never wait for an element: if the queue is empty they return an
+        empty consume. If WAITING_SUPPORT is waiting_enabled, these functions suspend the calling thread, without using the
+        processor, until there is an element to consume:
+
+        Non-reentrant                  | Reentrant                                | Wait
+        -------------------------------|------------------------------------------|------------------------------------
+        \ref start_consume             | \ref start_reentrant_consume             | until there is an element
+        \ref try_start_consume_for     | \ref try_start_reentrant_consume_for     | at most for the specified duration
+        \ref try_start_consume_until   | \ref try_start_reentrant_consume_until   | at most until the specified time
+
+        - Every element wakes one of the waiting threads. The order in which they are woken is unspecified, and an element may
+            be consumed by a thread that was not waiting. In this case the woken thread waits again.
+        - A thread that waits without a timeout can be stopped only by an element. To terminate a group of consumers, push for
+            each of them an element of a type reserved for this purpose.
+        - The queue must not be moved or swapped while a thread is waiting, or when there is a put transaction or a consume
+            operation that has not been committed or canceled yet.
+        - The queue must not be destroyed while a thread is waiting, putting an element or canceling a consume. In particular, when
+            a consumer gets an element, the function that has put it may still be using the queue. Without waiting_enabled the
+            queue may be destroyed as soon as the last element has been consumed.
+        - If no thread is waiting, the puts and the consumes are still lock-free, and the additional cost of a put is reading an
+            atomic variable. If a thread is waiting, a put also locks a mutex for a short time and wakes that thread, so it is not
+            lock-free, whatever progress guarantee has been requested. The same applies when a consume is canceled.
+        - The queue is bigger, because it contains a mutex and a condition variable, and may not be constant-initialized.
+
+        \snippet lf_queue_examples.cpp lf_heter_queue start_consume example 1
+
+        The functions that wait return a new consume_operation. It is faster to use many times the same consume_operation:
+
+        \snippet lf_queue_examples.cpp lf_heter_queue start_consume example 2
     */
     template <
       typename RUNTIME_TYPE                        = runtime_type<>,
       typename ALLOCATOR_TYPE                      = default_allocator,
       concurrency_cardinality PROD_CARDINALITY     = concurrency_multiple,
       concurrency_cardinality CONSUMER_CARDINALITY = concurrency_multiple,
-      consistency_model       CONSISTENCY_MODEL    = consistency_sequential>
+      consistency_model       CONSISTENCY_MODEL    = consistency_sequential,
+      waiting_support         WAITING_SUPPORT      = waiting_disabled>
     class lf_heter_queue
-        : private detail::LFQueue_Head<
+        : private detail::LFQueue_Waiting<
+            ALLOCATOR_TYPE,
+            detail::LFQueue_Head<
+              RUNTIME_TYPE,
+              ALLOCATOR_TYPE,
+              CONSUMER_CARDINALITY,
+              detail::
+                LFQueue_Tail<RUNTIME_TYPE, ALLOCATOR_TYPE, PROD_CARDINALITY, CONSISTENCY_MODEL>>,
+            WAITING_SUPPORT>
+    {
+      private:
+        using Base = detail::LFQueue_Waiting<
+          ALLOCATOR_TYPE,
+          detail::LFQueue_Head<
             RUNTIME_TYPE,
             ALLOCATOR_TYPE,
             CONSUMER_CARDINALITY,
-            detail::LFQueue_Tail<RUNTIME_TYPE, ALLOCATOR_TYPE, PROD_CARDINALITY, CONSISTENCY_MODEL>>
-    {
-      private:
-        using Base = detail::LFQueue_Head<
-          RUNTIME_TYPE,
-          ALLOCATOR_TYPE,
-          CONSUMER_CARDINALITY,
-          detail::LFQueue_Tail<RUNTIME_TYPE, ALLOCATOR_TYPE, PROD_CARDINALITY, CONSISTENCY_MODEL>>;
+            detail::LFQueue_Tail<RUNTIME_TYPE, ALLOCATOR_TYPE, PROD_CARDINALITY, CONSISTENCY_MODEL>>,
+          WAITING_SUPPORT>;
         using Base::try_inplace_allocate;
         using typename Base::Allocation;
         using typename Base::Consume;
@@ -233,6 +277,9 @@ namespace density
 
         /** Whether this queue is sequential consistent. */
         static constexpr bool is_seq_cst = CONSISTENCY_MODEL == consistency_sequential;
+
+        /** Whether the consumers can wait for an element. */
+        static constexpr bool supports_waiting = WAITING_SUPPORT == waiting_enabled;
 
         static_assert(
           is_power_of_2(ALLOCATOR_TYPE::page_alignment) &&
@@ -728,7 +775,7 @@ namespace density
             void commit() noexcept
             {
                 DENSITY_ASSERT(!empty());
-                Base::commit_put_impl(m_put);
+                Base::commit_put(m_queue, m_put);
                 m_put.m_user_storage = nullptr;
             }
 
@@ -898,7 +945,7 @@ namespace density
             {
                 if (!m_consume_data.empty())
                 {
-                    m_consume_data.cancel_consume_impl();
+                    Base::cancel_consume(m_consume_data);
                 }
             }
 
@@ -998,7 +1045,7 @@ namespace density
             void cancel() noexcept
             {
                 DENSITY_ASSERT(!empty());
-                m_consume_data.cancel_consume_impl();
+                Base::cancel_consume(m_consume_data);
             }
 
             /** Returns the type of the element being consumed.
@@ -1060,11 +1107,17 @@ namespace density
             }
 
             /** \internal - private function, usable only within the library */
+            consume_operation(PrivateType, Consume && i_consume_data) noexcept
+                : m_consume_data(std::move(i_consume_data))
+            {
+            }
+
+            /** \internal - private function, usable only within the library */
             bool start_consume_impl(PrivateType, lf_heter_queue * i_queue)
             {
                 if (!m_consume_data.empty())
                 {
-                    m_consume_data.cancel_consume_impl();
+                    Base::cancel_consume(m_consume_data);
                 }
 
                 m_consume_data.start_consume_impl(i_queue);
@@ -1954,6 +2007,72 @@ namespace density
             return i_consume.start_consume_impl(PrivateType(), this);
         }
 
+        /** Starts a consume operation, waiting until there is an element to consume. This function is available only if
+            WAITING_SUPPORT is waiting_enabled.
+
+            @return a non-empty consume_operation
+
+            The consume must be committed for it to have effect. See the section about waiting in the documentation of this class.
+
+            \n <b>Throws</b>: nothing
+
+            \snippet lf_queue_examples.cpp lf_heter_queue start_consume example 1 */
+        template <
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        consume_operation start_consume() noexcept
+        {
+            Consume consume;
+            Base::wait_consume(consume);
+            return consume_operation(PrivateType(), std::move(consume));
+        }
+
+        /** Tries to start a consume operation, waiting at most for the specified duration if the queue is empty. This function is
+            available only if WAITING_SUPPORT is waiting_enabled.
+            @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
+            @return a consume_operation which is empty if no element was available before the timeout
+
+            A non-empty consume must be committed for the consume to have effect.
+
+            \n <b>Throws</b>: nothing
+
+            \snippet lf_queue_examples.cpp lf_heter_queue try_start_consume_for example 1 */
+        template <
+          typename REP,
+          typename PERIOD,
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        consume_operation
+          try_start_consume_for(const std::chrono::duration<REP, PERIOD> & i_timeout) noexcept
+        {
+            Consume consume;
+            Base::wait_consume_for(consume, i_timeout);
+            return consume_operation(PrivateType(), std::move(consume));
+        }
+
+        /** Tries to start a consume operation, waiting at most until the specified time if the queue is empty. This function is
+            available only if WAITING_SUPPORT is waiting_enabled.
+            @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
+            @return a consume_operation which is empty if no element was available before i_deadline
+
+            A non-empty consume must be committed for the consume to have effect.
+
+            \n <b>Throws</b>: nothing
+
+            \snippet lf_queue_examples.cpp lf_heter_queue try_start_consume_until example 1 */
+        template <
+          typename CLOCK,
+          typename DURATION,
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        consume_operation try_start_consume_until(
+          const std::chrono::time_point<CLOCK, DURATION> & i_deadline) noexcept
+        {
+            Consume consume;
+            Base::wait_consume_until(consume, i_deadline);
+            return consume_operation(PrivateType(), std::move(consume));
+        }
+
 
         /** Move-only class template that can be bound to a reentrant put transaction, otherwise it's empty.
 
@@ -2313,7 +2432,7 @@ namespace density
             void commit() noexcept
             {
                 DENSITY_ASSERT(!empty());
-                Base::commit_put_impl(m_put);
+                Base::commit_put(m_queue, m_put);
                 m_put.m_user_storage = nullptr;
             }
 
@@ -2484,7 +2603,7 @@ namespace density
             {
                 if (!m_consume_data.empty())
                 {
-                    m_consume_data.cancel_consume_impl();
+                    Base::cancel_consume(m_consume_data);
                 }
             }
 
@@ -2586,7 +2705,7 @@ namespace density
             void cancel() noexcept
             {
                 DENSITY_ASSERT(!empty());
-                m_consume_data.cancel_consume_impl();
+                Base::cancel_consume(m_consume_data);
             }
 
             /** Returns the type of the element being consumed.
@@ -2648,11 +2767,17 @@ namespace density
             }
 
             /** \internal - private function, usable only within the library */
+            reentrant_consume_operation(PrivateType, Consume && i_consume_data) noexcept
+                : m_consume_data(std::move(i_consume_data))
+            {
+            }
+
+            /** \internal - private function, usable only within the library */
             bool start_consume_impl(PrivateType, lf_heter_queue * i_queue)
             {
                 if (!m_consume_data.empty())
                 {
-                    m_consume_data.cancel_consume_impl();
+                    Base::cancel_consume(m_consume_data);
                 }
 
                 m_consume_data.start_consume_impl(i_queue);
@@ -3196,6 +3321,73 @@ namespace density
         bool try_start_reentrant_consume(reentrant_consume_operation & i_consume) noexcept
         {
             return i_consume.start_consume_impl(PrivateType(), this);
+        }
+
+        /** Starts a reentrant consume operation, waiting until there is an element to consume. This function is available only if
+            WAITING_SUPPORT is waiting_enabled.
+            This is the reentrant version of start_consume.
+
+            @return a non-empty reentrant_consume_operation
+
+            The consume must be committed for it to have effect. See the section about waiting in the documentation of this class.
+
+            \n <b>Throws</b>: nothing
+
+            \snippet lf_queue_examples.cpp lf_heter_queue start_reentrant_consume example 1 */
+        template <
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        reentrant_consume_operation start_reentrant_consume() noexcept
+        {
+            Consume consume;
+            Base::wait_consume(consume);
+            return reentrant_consume_operation(PrivateType(), std::move(consume));
+        }
+
+        /** Tries to start a reentrant consume operation, waiting at most for the specified duration if the queue is empty. This function is
+            available only if WAITING_SUPPORT is waiting_enabled.
+            @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
+            @return a reentrant_consume_operation which is empty if no element was available before the timeout
+
+            A non-empty consume must be committed for the consume to have effect.
+
+            \n <b>Throws</b>: nothing
+
+            \snippet lf_queue_examples.cpp lf_heter_queue try_start_reentrant_consume_for example 1 */
+        template <
+          typename REP,
+          typename PERIOD,
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        reentrant_consume_operation
+          try_start_reentrant_consume_for(const std::chrono::duration<REP, PERIOD> & i_timeout) noexcept
+        {
+            Consume consume;
+            Base::wait_consume_for(consume, i_timeout);
+            return reentrant_consume_operation(PrivateType(), std::move(consume));
+        }
+
+        /** Tries to start a reentrant consume operation, waiting at most until the specified time if the queue is empty. This function is
+            available only if WAITING_SUPPORT is waiting_enabled.
+            @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
+            @return a reentrant_consume_operation which is empty if no element was available before i_deadline
+
+            A non-empty consume must be committed for the consume to have effect.
+
+            \n <b>Throws</b>: nothing
+
+            \snippet lf_queue_examples.cpp lf_heter_queue try_start_reentrant_consume_until example 1 */
+        template <
+          typename CLOCK,
+          typename DURATION,
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        reentrant_consume_operation try_start_reentrant_consume_until(
+          const std::chrono::time_point<CLOCK, DURATION> & i_deadline) noexcept
+        {
+            Consume consume;
+            Base::wait_consume_until(consume, i_deadline);
+            return reentrant_consume_operation(PrivateType(), std::move(consume));
         }
     };
 

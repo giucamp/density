@@ -43,7 +43,7 @@ Other results that change a lot from an execution to another are, with one produ
 ones (0.31 - 0.82, and 0.80 - 1.15 with `consistency_relaxed`). In the other results of the table the difference between the
 best and the worst execution is 13% or less.
 
-### Cost of the support for waiting
+### Cost of the support for waiting of the blocking queue
 
 These results were measured before `conc_heter_queue` could wait for an element (`start_consume` and the similar
 functions). When no thread waits, the difference is small. These are the medians of 13 alternate executions of the two
@@ -60,6 +60,48 @@ versions (180 ms each, compiled with `-O3`), in millions of elements per second:
 With one thread the cost is between 1% and 2%. With 8 and 32 threads the differences are similar to the ones between two
 executions of the same version. With one producer and one consumer the results change too much from an execution to
 another to say anything.
+
+### Waiting with the lock-free queue
+
+The last template parameter of `lf_heter_queue` can enable the functions that wait for an element (`waiting_enabled`). By
+default they are disabled: in this case gcc 15 and clang 21 generate the same machine code as before this parameter was added.
+
+This is the cost of enabling them when no thread waits, in millions of elements per second (median of 13 alternate executions,
+100 ms each):
+
+| Test | Disabled | Enabled | Difference |
+|---|---|---|---|
+| 1 thread, `pairs` | 30.0 | 29.5 | -1.6% |
+| 1 thread, `batch` | 34.8 | 32.3 | -7.1% |
+| 1 producer, 1 consumer | 56.2 | 61.4 | +9.3% |
+| 8 threads, `pairs` | 4.30 | 4.07 | -5.3% |
+| 16 threads, `pairs` | 2.36 | 2.31 | -1.8% |
+| 32 threads, `pairs` | 1.77 | 1.80 | +2.1% |
+| 8 producers, 8 consumers | 3.70 | 3.70 | +0.2% |
+| 1 thread, `pairs`, single producer and consumer | 56.1 | 41.6 | -25.8% |
+
+Enabling the option adds the read of an atomic variable to every put. With one thread, a single producer and a single
+consumer this is about 6 ns per element, that is a lot compared to the 18 ns of the whole put and consume. In the other tests the
+difference is less than 10%, sometimes in favor of the queue that can wait.
+
+In the next table the consumers wait when the queue is empty, instead of trying again continuously. Between parentheses there is the average number
+of logical processors used by the program (median of 7 executions, 120 ms each):
+
+| Producers + consumers | Lock-free, polling | Lock-free, waiting | Blocking, polling | Blocking, waiting |
+|---|---|---|---|---|
+| 1 + 1 | 56.3 (2.0) | 56.3 (2.0) | 5.03 (2.0) | 4.21 (2.0) |
+| 1 + 7 | 5.35 (8.0) | 5.37 (8.0) | 1.58 (7.2) | 0.83 (4.4) |
+| 1 + 31 | 1.67 (32.0) | 0.64 (5.0) | 0.24 (30.9) | 0.31 (4.8) |
+| 4 + 28 | 1.80 (32.0) | 1.62 (30.2) | 0.63 (30.5) | 0.31 (9.0) |
+| 16 + 16 | 2.22 (32.0) | 1.93 (31.0) | 1.73 (30.0) | 1.08 (29.6) |
+| 28 + 4 | 2.00 (32.0) | 2.47 (30.0) | 1.76 (30.5) | 1.29 (30.7) |
+
+- **If the consumers are too many, waiting frees the processors**: with 1 producer and 31 consumers the lock-free queue uses 5
+  processors instead of 32. The throughput is lower (0.64 instead of 1.67), because the producer has to wake the threads.
+- **If the consumers seldom find the queue empty** waiting doesn't change much, like with 1 producer and up to 7 consumers.
+- In the other cases the difference goes from -13% to +23%. The result with 4 producers and 28 consumers is noisy: the
+  executions went from 0.62 to 1.84.
+- In these tests the lock-free queue that waits is faster than the blocking queue that waits, from 1.8 to 13 times.
 
 ### Throughput by number of threads
 

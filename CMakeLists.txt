@@ -51,11 +51,13 @@ add_executable(density_test
 	include/density/detail/lf_queue_tail_multiple_relaxed.h
 	include/density/detail/lf_queue_tail_multiple_seq_cst.h
 	include/density/detail/lf_queue_tail_single.h
+	include/density/detail/lf_queue_waiting.h
 	include/density/detail/page_allocator.h
 	include/density/detail/page_stack.h
 	include/density/detail/singleton_ptr.h
 	include/density/detail/sp_queue_tail_multiple.h
 	include/density/detail/system_page_manager.h
+	include/density/detail/wait_for.h
 	include/density/detail/wf_page_stack.h
 	include/density/detail/runtime_type_internals.h
 	include/density/conc_function_queue.h
@@ -108,6 +110,8 @@ add_executable(density_test
 	test/tests/conc_heter_queue_regression_tests.cpp
 	test/tests/conc_queue_wait_tests.cpp
 	test/tests/lf_heter_queue_regression_tests.cpp
+	test/tests/lf_queue_wait_tests.cpp
+	test/tests/queue_wait_tests.h
 	test/tests/raw_atomic_tests.cpp
 	test/tests/user_data_stack.cpp
 	test/test_framework/density_test_common.cpp

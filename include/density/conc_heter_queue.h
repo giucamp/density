@@ -7,6 +7,7 @@
 #pragma once
 #include <chrono>
 #include <condition_variable>
+#include <density/detail/wait_for.h>
 #include <density/heter_queue.h>
 #include <mutex>
 
@@ -61,22 +62,13 @@ namespace density
             bool wait_for(
               const std::chrono::duration<REP, PERIOD> & i_timeout, PREDICATE i_predicate) noexcept
             {
-                using Clock          = std::chrono::steady_clock;
-                double const seconds = std::chrono::duration<double>(i_timeout).count();
-                if (seconds <= 0)
-                    return i_predicate();
-
-                /* The sum of the current time and a very long timeout, like std::chrono::hours::max(), would overflow. Ten
-                    years are the same as forever. */
-                if (seconds > 10. * 365 * 24 * 60 * 60)
-                {
-                    wait(i_predicate);
-                    return true;
-                }
-
-                // duration_cast rounds towards zero: with an additional tick the wait is never shorter than the timeout
-                auto const timeout = std::chrono::duration_cast<Clock::duration>(i_timeout);
-                return wait_until(Clock::now() + timeout + Clock::duration(1), i_predicate);
+                return detail::wait_for(
+                  i_timeout,
+                  i_predicate,
+                  [&](std::chrono::steady_clock::time_point i_deadline) {
+                      return wait_until(i_deadline, i_predicate);
+                  },
+                  [&] { wait(i_predicate); });
             }
 
           private:

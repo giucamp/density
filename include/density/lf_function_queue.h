@@ -16,7 +16,8 @@ namespace density
       function_type_erasure   ERASURE              = function_standard_erasure,
       concurrency_cardinality PROD_CARDINALITY     = concurrency_multiple,
       concurrency_cardinality CONSUMER_CARDINALITY = concurrency_multiple,
-      consistency_model       CONSISTENCY_MODEL    = consistency_sequential>
+      consistency_model       CONSISTENCY_MODEL    = consistency_sequential,
+      waiting_support         WAITING_SUPPORT      = waiting_disabled>
     class lf_function_queue;
 
     /** Heterogeneous FIFO pseudo-container specialized to hold callable objects. lf_function_queue is an adaptor for lf_heter_queue.
@@ -38,6 +39,9 @@ namespace density
             the next one, checks again the elements it has skipped. Furthermore, in case of multiple producers and relaxed consistency
             model, for a small amount of time, during the first phase of a put transaction, the queue is truncated, so any thread can
             successfully put further elements, but those elements are not observable to any thread, even the one who did the put.
+
+        @tparam WAITING_SUPPORT Specifies whether the consumers can wait until there is a function object, and not only try to consume. Must be a
+                member of density::waiting_support. The default is waiting_disabled, that has no cost.
 
         If ERASURE == function_manual_clear, lf_function_queue is not able to destroy the callable objects without invoking them.
             This produces a performance benefit, but:
@@ -76,14 +80,16 @@ namespace density
       function_type_erasure   ERASURE,
       concurrency_cardinality PROD_CARDINALITY,
       concurrency_cardinality CONSUMER_CARDINALITY,
-      consistency_model       CONSISTENCY_MODEL>
+      consistency_model       CONSISTENCY_MODEL,
+      waiting_support         WAITING_SUPPORT>
     class lf_function_queue<
       RET_VAL(PARAMS...),
       ALLOCATOR_TYPE,
       ERASURE,
       PROD_CARDINALITY,
       CONSUMER_CARDINALITY,
-      CONSISTENCY_MODEL>
+      CONSISTENCY_MODEL,
+      WAITING_SUPPORT>
 #else
     template <
       typename CALLABLE,
@@ -91,7 +97,8 @@ namespace density
       function_type_erasure   ERASURE              = function_standard_erasure,
       concurrency_cardinality PROD_CARDINALITY     = concurrency_multiple,
       concurrency_cardinality CONSUMER_CARDINALITY = concurrency_multiple,
-      consistency_model       CONSISTENCY_MODEL    = consistency_sequential>
+      consistency_model       CONSISTENCY_MODEL    = consistency_sequential,
+      waiting_support         WAITING_SUPPORT      = waiting_disabled>
     class lf_function_queue
 #endif
     {
@@ -101,7 +108,8 @@ namespace density
           ALLOCATOR_TYPE,
           PROD_CARDINALITY,
           CONSUMER_CARDINALITY,
-          CONSISTENCY_MODEL>;
+          CONSISTENCY_MODEL,
+          WAITING_SUPPORT>;
         UnderlyingQueue m_queue;
 
       public:
@@ -117,6 +125,9 @@ namespace density
 
         /** Whether this queue is sequential consistent. */
         static constexpr bool is_seq_cst = CONSISTENCY_MODEL == consistency_sequential;
+
+        /** Whether the consumers can wait for a function object. */
+        static constexpr bool supports_waiting = WAITING_SUPPORT == waiting_enabled;
 
         /** Default constructor.
 
@@ -532,6 +543,165 @@ namespace density
               std::is_void<RET_VAL>(), i_consume, std::forward<PARAMS>(i_params)...);
         }
 
+        /** Waits until the queue is not empty, then invokes the first function object of the queue and deletes it from the queue.
+            This function is available only if WAITING_SUPPORT is waiting_enabled.
+
+            @param i_params... parameters to be forwarded to the function object
+            @return the value returned by the function object
+
+            This function is not reentrant: if the callable object accesses in any way this queue, the behavior
+            is undefined. Use lf_function_queue::reentrant_consume if you are not sure about what the callable object may do.
+            To stop a thread that waits, push a function object that tells it to terminate, for example with its return value.
+            See lf_heter_queue for the details about waiting.
+
+            \b Throws: unspecified
+            \n <b>Exception guarantee</b>: strong (in case of exception the function has no observable effects).
+
+            \snippet lf_func_queue_examples.cpp lf_function_queue consume example 1 */
+        template <
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        RET_VAL consume(PARAMS... i_params)
+        {
+            return consume_impl(
+              std::is_void<RET_VAL>(),
+              m_queue.start_consume(),
+              std::forward<PARAMS>(i_params)...);
+        }
+
+        /** Like lf_function_queue::try_consume, but if the queue is empty waits at most for the specified duration.
+            This function is available only if WAITING_SUPPORT is waiting_enabled.
+
+            @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
+            @param i_params... parameters to be forwarded to the function object
+            @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
+                Otherwise the return value is an optional that contains the value returned by the callable object, or
+                an empty optional in case the queue was empty until the timeout.
+
+            See lf_function_queue::consume for the reentrancy and the exceptions.
+
+            \snippet lf_func_queue_examples.cpp lf_function_queue try_consume_for example 1 */
+        template <
+          typename REP,
+          typename PERIOD,
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        typename std::conditional<std::is_void<RET_VAL>::value, bool, optional<RET_VAL>>::type
+          try_consume_for(
+            const std::chrono::duration<REP, PERIOD> & i_timeout, PARAMS... i_params)
+        {
+            return try_consume_waited_impl(
+              std::is_void<RET_VAL>(),
+              m_queue.try_start_consume_for(i_timeout),
+              std::forward<PARAMS>(i_params)...);
+        }
+
+        /** Like lf_function_queue::try_consume, but if the queue is empty waits at most until the specified time.
+            This function is available only if WAITING_SUPPORT is waiting_enabled.
+
+            @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
+            @param i_params... parameters to be forwarded to the function object
+            @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
+                Otherwise the return value is an optional that contains the value returned by the callable object, or
+                an empty optional in case the queue was empty until the timeout.
+
+            See lf_function_queue::consume for the reentrancy and the exceptions.
+
+            \snippet lf_func_queue_examples.cpp lf_function_queue try_consume_until example 1 */
+        template <
+          typename CLOCK,
+          typename DURATION,
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        typename std::conditional<std::is_void<RET_VAL>::value, bool, optional<RET_VAL>>::type
+          try_consume_until(
+            const std::chrono::time_point<CLOCK, DURATION> & i_deadline, PARAMS... i_params)
+        {
+            return try_consume_waited_impl(
+              std::is_void<RET_VAL>(),
+              m_queue.try_start_consume_until(i_deadline),
+              std::forward<PARAMS>(i_params)...);
+        }
+
+        /** Waits until the queue is not empty, then invokes the first function object of the queue and deletes it from the queue.
+            This function is available only if WAITING_SUPPORT is waiting_enabled.
+
+            @param i_params... parameters to be forwarded to the function object
+            @return the value returned by the function object
+
+            This function is reentrant: the callable object can access in any way this queue.
+            To stop a thread that waits, push a function object that tells it to terminate, for example with its return value.
+            See lf_heter_queue for the details about waiting.
+
+            \b Throws: unspecified
+            \n <b>Exception guarantee</b>: strong (in case of exception the function has no observable effects).
+
+            \snippet lf_func_queue_examples.cpp lf_function_queue reentrant_consume example 1 */
+        template <
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        RET_VAL reentrant_consume(PARAMS... i_params)
+        {
+            return consume_impl(
+              std::is_void<RET_VAL>(),
+              m_queue.start_reentrant_consume(),
+              std::forward<PARAMS>(i_params)...);
+        }
+
+        /** Like lf_function_queue::try_reentrant_consume, but if the queue is empty waits at most for the specified duration.
+            This function is available only if WAITING_SUPPORT is waiting_enabled.
+
+            @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
+            @param i_params... parameters to be forwarded to the function object
+            @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
+                Otherwise the return value is an optional that contains the value returned by the callable object, or
+                an empty optional in case the queue was empty until the timeout.
+
+            See lf_function_queue::reentrant_consume for the reentrancy and the exceptions.
+
+            \snippet lf_func_queue_examples.cpp lf_function_queue try_reentrant_consume_for example 1 */
+        template <
+          typename REP,
+          typename PERIOD,
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        typename std::conditional<std::is_void<RET_VAL>::value, bool, optional<RET_VAL>>::type
+          try_reentrant_consume_for(
+            const std::chrono::duration<REP, PERIOD> & i_timeout, PARAMS... i_params)
+        {
+            return try_consume_waited_impl(
+              std::is_void<RET_VAL>(),
+              m_queue.try_start_reentrant_consume_for(i_timeout),
+              std::forward<PARAMS>(i_params)...);
+        }
+
+        /** Like lf_function_queue::try_reentrant_consume, but if the queue is empty waits at most until the specified time.
+            This function is available only if WAITING_SUPPORT is waiting_enabled.
+
+            @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
+            @param i_params... parameters to be forwarded to the function object
+            @return If RET_VAL is void, the return value is a boolean indicating whether a callable object was consumed.
+                Otherwise the return value is an optional that contains the value returned by the callable object, or
+                an empty optional in case the queue was empty until the timeout.
+
+            See lf_function_queue::reentrant_consume for the reentrancy and the exceptions.
+
+            \snippet lf_func_queue_examples.cpp lf_function_queue try_reentrant_consume_until example 1 */
+        template <
+          typename CLOCK,
+          typename DURATION,
+          waiting_support WAITING_SUPPORT_                                     = WAITING_SUPPORT,
+          typename std::enable_if<WAITING_SUPPORT_ == waiting_enabled>::type * = nullptr>
+        typename std::conditional<std::is_void<RET_VAL>::value, bool, optional<RET_VAL>>::type
+          try_reentrant_consume_until(
+            const std::chrono::time_point<CLOCK, DURATION> & i_deadline, PARAMS... i_params)
+        {
+            return try_consume_waited_impl(
+              std::is_void<RET_VAL>(),
+              m_queue.try_start_reentrant_consume_until(i_deadline),
+              std::forward<PARAMS>(i_params)...);
+        }
+
         /** Deletes all the callable objects in the queue. This function is disabled at compile-time if ERASURE is function_manual_clear.
 
             \n<b> Effects on iterators </b>: all the iterators are invalidated
@@ -559,6 +729,47 @@ namespace density
         bool empty() noexcept { return m_queue.empty(); }
 
       private:
+        /** \internal - consume_impl - non-void return type. i_consume must be non-empty */
+        template <typename CONSUME>
+        static RET_VAL consume_impl(std::false_type, CONSUME && i_consume, PARAMS... i_params)
+        {
+            RET_VAL result = i_consume.complete_type().align_invoke_destroy(
+              i_consume.unaligned_element_ptr(), std::forward<PARAMS>(i_params)...);
+            i_consume.commit_nodestroy();
+            return result;
+        }
+
+        /** \internal - consume_impl - void return type. i_consume must be non-empty */
+        template <typename CONSUME>
+        static void consume_impl(std::true_type, CONSUME && i_consume, PARAMS... i_params)
+        {
+            i_consume.complete_type().align_invoke_destroy(
+              i_consume.unaligned_element_ptr(), std::forward<PARAMS>(i_params)...);
+            i_consume.commit_nodestroy();
+        }
+
+        /** \internal - try_consume_waited_impl - non-void return type. i_consume may be empty */
+        template <typename CONSUME>
+        static optional<RET_VAL>
+          try_consume_waited_impl(std::false_type, CONSUME && i_consume, PARAMS... i_params)
+        {
+            if (!i_consume)
+                return optional<RET_VAL>();
+            return optional<RET_VAL>(consume_impl(
+              std::false_type(), std::move(i_consume), std::forward<PARAMS>(i_params)...));
+        }
+
+        /** \internal - try_consume_waited_impl - void return type. i_consume may be empty */
+        template <typename CONSUME>
+        static bool
+          try_consume_waited_impl(std::true_type, CONSUME && i_consume, PARAMS... i_params)
+        {
+            if (!i_consume)
+                return false;
+            consume_impl(std::true_type(), std::move(i_consume), std::forward<PARAMS>(i_params)...);
+            return true;
+        }
+
         /** \internal - try_consume_impl - non-void return type, temporary consume_operation */
         optional<RET_VAL> try_consume_impl(std::false_type, PARAMS... i_params)
         {

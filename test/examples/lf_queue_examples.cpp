@@ -16,6 +16,7 @@
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <thread>
 
 // if assert expands to nothing, some local variable becomes unused
 #if defined(_MSC_VER) && defined(NDEBUG)
@@ -2815,6 +2816,174 @@ static void samples(std::ostream &)
 }
 ; // struct LfQueueSamples<...>
 
+void lf_heter_queue_wait_samples()
+{
+    using namespace density;
+    using WaitingQueue = lf_heter_queue<
+      runtime_type<>,
+      default_allocator,
+      concurrency_multiple,
+      concurrency_multiple,
+      consistency_sequential,
+      waiting_enabled>;
+
+    {
+        //! [lf_heter_queue start_consume example 1]
+        // the last template parameter enables the functions that wait
+        using Queue = lf_heter_queue<
+          runtime_type<>,
+          default_allocator,
+          concurrency_multiple,
+          concurrency_multiple,
+          consistency_sequential,
+          waiting_enabled>;
+
+        struct Stop
+        {
+        };
+        Queue queue;
+        int   sum = 0;
+
+        std::thread consumer([&] {
+            for (;;)
+            {
+                auto consume = queue.start_consume(); // waits until there is an element
+                if (consume.complete_type().is<Stop>())
+                {
+                    consume.commit();
+                    break;
+                }
+                sum += consume.element<int>();
+                consume.commit();
+            }
+        });
+
+        queue.push(40);
+        queue.push(2);
+        queue.push(Stop{});
+        consumer.join();
+        assert(sum == 42);
+        //! [lf_heter_queue start_consume example 1]
+    }
+    {
+        //! [lf_heter_queue start_consume example 2]
+        WaitingQueue queue;
+        queue.push(1);
+        queue.push(2);
+
+        WaitingQueue::consume_operation consume;
+        for (int i = 1; i <= 2; i++)
+        {
+            // using again the same consume_operation is faster, so wait only if the queue is empty
+            if (!queue.try_start_consume(consume))
+                consume = queue.start_consume();
+            assert(consume.element<int>() == i);
+            consume.commit();
+        }
+        //! [lf_heter_queue start_consume example 2]
+    }
+    {
+        //! [lf_heter_queue try_start_consume_for example 1]
+        WaitingQueue queue; // an lf_heter_queue with waiting_enabled
+
+        auto consume_1 = queue.try_start_consume_for(std::chrono::milliseconds(1));
+        assert(!consume_1); // no element in a millisecond
+
+        queue.push(42);
+
+        auto consume_2 = queue.try_start_consume_for(std::chrono::milliseconds(1));
+        assert(consume_2 && consume_2.element<int>() == 42);
+        consume_2.commit();
+        //! [lf_heter_queue try_start_consume_for example 1]
+    }
+    {
+        //! [lf_heter_queue try_start_consume_until example 1]
+        WaitingQueue queue; // an lf_heter_queue with waiting_enabled
+        queue.push(20);
+        queue.push(22);
+
+        // consumes all the elements that arrive in the next 5 milliseconds
+        auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
+        int        sum      = 0;
+        while (auto consume = queue.try_start_consume_until(deadline))
+        {
+            sum += consume.element<int>();
+            consume.commit();
+        }
+        assert(sum == 42);
+        //! [lf_heter_queue try_start_consume_until example 1]
+    }
+    {
+        //! [lf_heter_queue start_reentrant_consume example 1]
+        // the last template parameter enables the functions that wait
+        using Queue = lf_heter_queue<
+          runtime_type<>,
+          default_allocator,
+          concurrency_multiple,
+          concurrency_multiple,
+          consistency_sequential,
+          waiting_enabled>;
+
+        struct Stop
+        {
+        };
+        Queue queue;
+        int   sum = 0;
+
+        std::thread consumer([&] {
+            for (;;)
+            {
+                auto consume = queue.start_reentrant_consume(); // waits until there is an element
+                if (consume.complete_type().is<Stop>())
+                {
+                    consume.commit();
+                    break;
+                }
+                sum += consume.element<int>();
+                consume.commit();
+            }
+        });
+
+        queue.push(40);
+        queue.push(2);
+        queue.push(Stop{});
+        consumer.join();
+        assert(sum == 42);
+        //! [lf_heter_queue start_reentrant_consume example 1]
+    }
+    {
+        //! [lf_heter_queue try_start_reentrant_consume_for example 1]
+        WaitingQueue queue; // an lf_heter_queue with waiting_enabled
+
+        auto consume_1 = queue.try_start_reentrant_consume_for(std::chrono::milliseconds(1));
+        assert(!consume_1); // no element in a millisecond
+
+        queue.push(42);
+
+        auto consume_2 = queue.try_start_reentrant_consume_for(std::chrono::milliseconds(1));
+        assert(consume_2 && consume_2.element<int>() == 42);
+        consume_2.commit();
+        //! [lf_heter_queue try_start_reentrant_consume_for example 1]
+    }
+    {
+        //! [lf_heter_queue try_start_reentrant_consume_until example 1]
+        WaitingQueue queue; // an lf_heter_queue with waiting_enabled
+        queue.push(20);
+        queue.push(22);
+
+        // consumes all the elements that arrive in the next 5 milliseconds
+        auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
+        int        sum      = 0;
+        while (auto consume = queue.try_start_reentrant_consume_until(deadline))
+        {
+            sum += consume.element<int>();
+            consume.commit();
+        }
+        assert(sum == 42);
+        //! [lf_heter_queue try_start_reentrant_consume_until example 1]
+    }
+}
+
 void lf_heter_queue_samples(std::ostream & i_ostream)
 {
     PrintScopeDuration dur(i_ostream, "lock-free heterogeneous queue samples");
@@ -2833,6 +3002,8 @@ void lf_heter_queue_samples(std::ostream & i_ostream)
     LfQueueSamples<single, mult, relaxed>::samples(i_ostream);
     LfQueueSamples<mult, single, relaxed>::samples(i_ostream);
     LfQueueSamples<single, single, relaxed>::samples(i_ostream);
+
+    lf_heter_queue_wait_samples();
 }
 
 } // namespace density_tests

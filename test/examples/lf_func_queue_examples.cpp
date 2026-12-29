@@ -15,6 +15,7 @@
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 
 // if assert expands to nothing, some local variable becomes unused
@@ -933,6 +934,132 @@ namespace density_tests
     };
 
 
+    template <typename SIGNATURE>
+    using WaitingFunctionQueue = density::lf_function_queue<
+      SIGNATURE,
+      density::default_allocator,
+      density::function_standard_erasure,
+      density::concurrency_multiple,
+      density::concurrency_multiple,
+      density::consistency_sequential,
+      density::waiting_enabled>;
+
+    void lf_func_queue_wait_samples()
+    {
+        using namespace density;
+
+        {
+            //! [lf_function_queue consume example 1]
+            // the last template parameter enables the functions that wait
+            using Queue = lf_function_queue<
+              bool(),
+              default_allocator,
+              function_standard_erasure,
+              concurrency_multiple,
+              concurrency_multiple,
+              consistency_sequential,
+              waiting_enabled>;
+            Queue queue;
+            int   sum = 0;
+
+            // waits for the functions and executes them, until one of them returns false
+            std::thread worker([&queue] {
+                while (queue.consume())
+                {
+                }
+            });
+
+            queue.push([&sum] { sum += 40; return true; });
+            queue.push([&sum] { sum += 2; return true; });
+            queue.push([] { return false; });
+            worker.join();
+            assert(sum == 42);
+            //! [lf_function_queue consume example 1]
+        }
+        {
+            //! [lf_function_queue try_consume_for example 1]
+            WaitingFunctionQueue<int(int)> queue; // an lf_function_queue with waiting_enabled
+
+            auto const result_1 = queue.try_consume_for(std::chrono::milliseconds(1), 6);
+            assert(!result_1); // no function in a millisecond
+
+            queue.push([](int i_value) { return i_value * 7; });
+            auto const result_2 = queue.try_consume_for(std::chrono::milliseconds(1), 6);
+            assert(result_2 && *result_2 == 42);
+            //! [lf_function_queue try_consume_for example 1]
+        }
+        {
+            //! [lf_function_queue try_consume_until example 1]
+            WaitingFunctionQueue<void()> queue; // an lf_function_queue with waiting_enabled
+            int                          count = 0;
+            queue.push([&count] { count++; });
+            queue.push([&count] { count++; });
+
+            // executes all the functions that arrive in the next 5 milliseconds
+            auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
+            while (queue.try_consume_until(deadline))
+            {
+            }
+            assert(count == 2);
+            //! [lf_function_queue try_consume_until example 1]
+        }
+        {
+            //! [lf_function_queue reentrant_consume example 1]
+            // the last template parameter enables the functions that wait
+            using Queue = lf_function_queue<
+              bool(),
+              default_allocator,
+              function_standard_erasure,
+              concurrency_multiple,
+              concurrency_multiple,
+              consistency_sequential,
+              waiting_enabled>;
+            Queue queue;
+            int   sum = 0;
+
+            // waits for the functions and executes them, until one of them returns false
+            std::thread worker([&queue] {
+                while (queue.reentrant_consume())
+                {
+                }
+            });
+
+            queue.push([&sum] { sum += 40; return true; });
+            queue.push([&sum] { sum += 2; return true; });
+            queue.push([] { return false; });
+            worker.join();
+            assert(sum == 42);
+            //! [lf_function_queue reentrant_consume example 1]
+        }
+        {
+            //! [lf_function_queue try_reentrant_consume_for example 1]
+            WaitingFunctionQueue<int(int)> queue; // an lf_function_queue with waiting_enabled
+
+            auto const result_1 = queue.try_reentrant_consume_for(std::chrono::milliseconds(1), 6);
+            assert(!result_1); // no function in a millisecond
+
+            queue.push([](int i_value) { return i_value * 7; });
+            auto const result_2 = queue.try_reentrant_consume_for(std::chrono::milliseconds(1), 6);
+            assert(result_2 && *result_2 == 42);
+            //! [lf_function_queue try_reentrant_consume_for example 1]
+        }
+        {
+            //! [lf_function_queue try_reentrant_consume_until example 1]
+            WaitingFunctionQueue<void()> queue; // an lf_function_queue with waiting_enabled
+            int                          count = 0;
+            queue.push([&count] { count++; });
+            queue.push([&count] { count++; });
+
+            // executes all the functions that arrive in the next 5 milliseconds
+            auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
+            while (queue.try_reentrant_consume_until(deadline))
+            {
+            }
+            assert(count == 2);
+            //! [lf_function_queue try_reentrant_consume_until example 1]
+        }
+    }
+
     void lf_func_queue_samples(std::ostream & i_ostream)
     {
         constexpr auto standard_erasure = density::function_standard_erasure;
@@ -977,6 +1104,8 @@ namespace density_tests
           i_ostream);
         LfFunctionQueueSamples<manual_clear, single, single, relaxed>::func_queue_samples(
           i_ostream);
+
+        lf_func_queue_wait_samples();
     }
 
 

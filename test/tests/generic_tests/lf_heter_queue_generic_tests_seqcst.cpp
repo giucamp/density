@@ -41,5 +41,10 @@ namespace density_tests
         if (i_settings.should_run("sing-sing"))
             detail::lf_queues_generic_tests<single, single, seq_cst>(
               i_settings, i_flags, i_output, i_rand, i_nonblocking_thread_counts);
+
+        // the support for waiting must not alter the other functions
+        if (i_settings.should_run("mult-mult") && i_settings.should_run("waiting"))
+            detail::lf_queues_generic_tests<mult, mult, seq_cst, density::waiting_enabled>(
+              i_settings, i_flags, i_output, i_rand, i_nonblocking_thread_counts);
     }
 } // namespace density_tests

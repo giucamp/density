@@ -493,6 +493,7 @@ With the default 2000 elements the whole group `sp_queue` needs more than 40 GB 
 
 Note that `-only:lf_queue` alone does not run the generic tests of `lf_heter_queue`. They must be selected with all
 their names, for example `-only:lf_queue,seq_cnst,relaxed,page_def,page_256,mult-mult,mult-sing,sing-mult,sing-sing`.
+Add `waiting` to repeat the `mult-mult` tests with `waiting_enabled`.
 
 ---
 

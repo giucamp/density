@@ -22,7 +22,8 @@ locking         |[conc_function_queue](http://giucamp.github.io/density/doc/html
 lock-free       |[lf_function_queue](http://giucamp.github.io/density/doc/html/classdensity_1_1lf__function__queue.html) |[lf_heter_queue](http://giucamp.github.io/density/doc/html/classdensity_1_1lf__heter__queue.html)|single/multiple|single/multiple
 spin-locking    |[sp_function_queue](http://giucamp.github.io/density/doc/html/classdensity_1_1sp__function__queue.html) |[sp_heter_queue](http://giucamp.github.io/density/doc/html/classdensity_1_1sp__heter__queue.html)|single/multiple|single/multiple
 
-With the locking queues a consumer can wait until there is an element, or until a timeout expires.
+With the locking queues a consumer can wait until there is an element, or until a timeout expires. The lock-free queues can do the same if
+their last template argument is `waiting_enabled`.
 
 ## Documentation
 The [overview](http://giucamp.github.io/density/doc/html/index.html) should be enough for an effective use of the library. 

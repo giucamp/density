@@ -21,7 +21,8 @@ namespace density_tests
     template <
       density::concurrency_cardinality PROD_CARDINALITY,
       density::concurrency_cardinality CONSUMER_CARDINALITY,
-      density::consistency_model       CONSISTENCY_MODEL>
+      density::consistency_model       CONSISTENCY_MODEL,
+      density::waiting_support         WAITING_SUPPORT = density::waiting_disabled>
     struct NbQueueBasicTests
     {
         template <
@@ -32,7 +33,8 @@ namespace density_tests
           ALLOCATOR_TYPE,
           PROD_CARDINALITY,
           CONSUMER_CARDINALITY,
-          CONSISTENCY_MODEL>;
+          CONSISTENCY_MODEL,
+          WAITING_SUPPORT>;
 
         static void lf_heterogeneous_queue_lifetime_tests()
         {
@@ -246,5 +248,10 @@ namespace density_tests
         NbQueueBasicTests<single, mult, relaxed>::tests(i_ostream);
         NbQueueBasicTests<mult, single, relaxed>::tests(i_ostream);
         NbQueueBasicTests<single, single, relaxed>::tests(i_ostream);
+
+        constexpr auto waiting = density::waiting_enabled;
+        NbQueueBasicTests<mult, mult, seq_cst, waiting>::tests(i_ostream);
+        NbQueueBasicTests<mult, mult, relaxed, waiting>::tests(i_ostream);
+        NbQueueBasicTests<single, single, seq_cst, waiting>::tests(i_ostream);
     }
 } // namespace density_tests

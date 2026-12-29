@@ -24,6 +24,8 @@ version 2.00.00 - API BREAKING - changes:
     - conc_heter_queue and conc_function_queue can wait for an element, optionally with a timeout: start_consume, start_reentrant_consume,
         consume, reentrant_consume, and the functions with the suffixes _for and _until
     - the default constructor of conc_heter_queue is no more constexpr (it was never usable in a constant expression)
+    - added the template parameter WAITING_SUPPORT to lf_heter_queue and lf_function_queue. If it is waiting_enabled they have the same
+        functions to wait for an element. The default is waiting_disabled, that doesn't change the generated code
 
 version 1.04.01 - changes:
     - fixed crash when raw_atomic_compare_exchange_strong failed and m_next_ptr was set to 0 (causing move_next called for an empty consume)

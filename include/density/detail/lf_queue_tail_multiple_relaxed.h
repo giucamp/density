@@ -361,6 +361,15 @@ namespace density
                   expected_tail, reinterpret_cast<uintptr_t>(i_next_page));
             }
 
+            /** See LFQueue_Base::has_hidden_elements. A producer first moves the tail, and then links the block it has
+                allocated. In the meanwhile the queue is truncated: the other producers may complete some puts, but the consumers
+                can't go beyond the block that is not linked yet. i_last_block must be protected from being recycled. */
+            bool has_hidden_elements(const ControlBlock * i_last_block) const noexcept
+            {
+                return i_last_block != nullptr &&
+                       m_tail.load() != reinterpret_cast<uintptr_t>(i_last_block);
+            }
+
           private:
             /** Handles a page overflow of the tail. This function may allocate a new page.
                 @param i_progress_guarantee progress guarantee. If the function can't provide this guarantee, the function fails

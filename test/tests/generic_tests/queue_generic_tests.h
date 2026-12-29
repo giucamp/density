@@ -517,7 +517,8 @@ namespace density_tests
         template <
           density::concurrency_cardinality PROD_CARDINALITY     = density::concurrency_multiple,
           density::concurrency_cardinality CONSUMER_CARDINALITY = density::concurrency_multiple,
-          density::consistency_model       CONSISTENCY_MODEL    = density::consistency_sequential>
+          density::consistency_model       CONSISTENCY_MODEL    = density::consistency_sequential,
+          density::waiting_support         WAITING_SUPPORT      = density::waiting_disabled>
         void lf_queues_generic_tests(
           const TestSettings &        i_settings,
           QueueTesterFlags            i_flags,
@@ -539,7 +540,8 @@ namespace density_tests
                       UnmovableFastTestAllocator<>,
                       PROD_CARDINALITY,
                       CONSUMER_CARDINALITY,
-                      CONSISTENCY_MODEL>>(
+                      CONSISTENCY_MODEL,
+                      WAITING_SUPPORT>>(
                       i_flags,
                       i_output,
                       i_random,
@@ -551,7 +553,8 @@ namespace density_tests
                       DeepTestAllocator<>,
                       PROD_CARDINALITY,
                       CONSUMER_CARDINALITY,
-                      CONSISTENCY_MODEL>>(
+                      CONSISTENCY_MODEL,
+                      WAITING_SUPPORT>>(
                       i_flags,
                       i_output,
                       i_random,
@@ -565,7 +568,8 @@ namespace density_tests
                       UnmovableFastTestAllocator<256>,
                       PROD_CARDINALITY,
                       CONSUMER_CARDINALITY,
-                      CONSISTENCY_MODEL>>(
+                      CONSISTENCY_MODEL,
+                      WAITING_SUPPORT>>(
                       i_flags,
                       i_output,
                       i_random,
@@ -577,7 +581,8 @@ namespace density_tests
                       DeepTestAllocator<256>,
                       PROD_CARDINALITY,
                       CONSUMER_CARDINALITY,
-                      CONSISTENCY_MODEL>>(
+                      CONSISTENCY_MODEL,
+                      WAITING_SUPPORT>>(
                       i_flags,
                       i_output,
                       i_random,
@@ -594,7 +599,8 @@ namespace density_tests
                       default_allocator,
                       PROD_CARDINALITY,
                       CONSUMER_CARDINALITY,
-                      CONSISTENCY_MODEL>>(
+                      CONSISTENCY_MODEL,
+                      WAITING_SUPPORT>>(
                       i_flags,
                       i_output,
                       i_random,
