@@ -11,8 +11,130 @@
 #include <intrin.h>
 #endif
 
+/* In C++20 the raw atomics are implemented with std::atomic_ref. The feature test macros are defined by the standard
+    headers included by density_common.h. */
+#if defined(__cpp_lib_atomic_ref) && defined(__cpp_concepts)
+#if __cpp_lib_atomic_ref >= 201806L && __cpp_concepts >= 201907L
+#define DENSITY_RAW_ATOMIC_USE_ATOMIC_REF
+#endif
+#endif
+
 namespace density
 {
+#if defined(DENSITY_RAW_ATOMIC_USE_ATOMIC_REF)
+
+    /* These functions are documented below, in the implementation for the previous standards. The parameters
+        i_value and i_desired don't take part in the deduction of TYPE, so they can be converted to it, like with the
+        overloads that are not templates (example: raw_atomic_store(&uint_var, 0)). */
+
+    namespace detail
+    {
+        /** Whether the raw atomics support a type. The functions take a pointer to an ordinary variable, so the type is
+            not supported if std::atomic_ref requires more than the alignment of the type. */
+        template <
+          typename TYPE,
+          bool = std::is_trivially_copyable<TYPE>::value &&
+                 std::is_same<TYPE, typename std::remove_cv<TYPE>::type>::value>
+        struct RawAtomicIsSupported : std::false_type
+        {
+        };
+        template <typename TYPE>
+        struct RawAtomicIsSupported<TYPE, true>
+            : std::integral_constant<
+                bool,
+                std::atomic_ref<TYPE>::is_always_lock_free &&
+                  std::atomic_ref<TYPE>::required_alignment <= alignof(TYPE)>
+        {
+        };
+    } // namespace detail
+
+    template <typename TYPE>
+    requires detail::RawAtomicIsSupported<TYPE>::value
+    inline TYPE raw_atomic_load(
+      TYPE const *      i_atomic,
+      std::memory_order i_memory_order = std::memory_order_seq_cst) noexcept
+    {
+        DENSITY_ASSERT(address_is_aligned(i_atomic, std::atomic_ref<TYPE>::required_alignment));
+
+        // the const_cast is necessary because std::atomic_ref does not support const types in C++20
+        return std::atomic_ref<TYPE>(*const_cast<TYPE *>(i_atomic)).load(i_memory_order);
+    }
+
+    template <typename TYPE>
+    requires detail::RawAtomicIsSupported<TYPE>::value
+    inline void raw_atomic_store(
+      TYPE *                     i_atomic,
+      std::type_identity_t<TYPE> i_value,
+      std::memory_order          i_memory_order = std::memory_order_seq_cst) noexcept
+    {
+        DENSITY_ASSERT(address_is_aligned(i_atomic, std::atomic_ref<TYPE>::required_alignment));
+
+        std::atomic_ref<TYPE>(*i_atomic).store(i_value, i_memory_order);
+    }
+
+    template <typename TYPE>
+    requires detail::RawAtomicIsSupported<TYPE>::value
+    inline bool raw_atomic_compare_exchange_strong(
+      TYPE *                     i_atomic,
+      TYPE *                     i_expected,
+      std::type_identity_t<TYPE> i_desired,
+      std::memory_order          i_success,
+      std::memory_order          i_failure) noexcept
+    {
+        DENSITY_ASSERT(address_is_aligned(i_atomic, std::atomic_ref<TYPE>::required_alignment));
+
+        return std::atomic_ref<TYPE>(*i_atomic).compare_exchange_strong(
+          *i_expected, i_desired, i_success, i_failure);
+    }
+
+    template <typename TYPE>
+    requires detail::RawAtomicIsSupported<TYPE>::value
+    inline bool raw_atomic_compare_exchange_weak(
+      TYPE *                     i_atomic,
+      TYPE *                     i_expected,
+      std::type_identity_t<TYPE> i_desired,
+      std::memory_order          i_success,
+      std::memory_order          i_failure) noexcept
+    {
+        DENSITY_ASSERT(address_is_aligned(i_atomic, std::atomic_ref<TYPE>::required_alignment));
+
+        return std::atomic_ref<TYPE>(*i_atomic).compare_exchange_weak(
+          *i_expected, i_desired, i_success, i_failure);
+    }
+
+    /* With a single memory order, std::atomic_ref chooses a valid order for the failure (the failed operation is only
+        a load, so it can't be memory_order_release or memory_order_acq_rel) */
+
+    template <typename TYPE>
+    requires detail::RawAtomicIsSupported<TYPE>::value
+    inline bool raw_atomic_compare_exchange_strong(
+      TYPE *                     i_atomic,
+      TYPE *                     i_expected,
+      std::type_identity_t<TYPE> i_desired,
+      std::memory_order          i_memory_order = std::memory_order_seq_cst) noexcept
+    {
+        DENSITY_ASSERT(address_is_aligned(i_atomic, std::atomic_ref<TYPE>::required_alignment));
+
+        return std::atomic_ref<TYPE>(*i_atomic).compare_exchange_strong(
+          *i_expected, i_desired, i_memory_order);
+    }
+
+    template <typename TYPE>
+    requires detail::RawAtomicIsSupported<TYPE>::value
+    inline bool raw_atomic_compare_exchange_weak(
+      TYPE *                     i_atomic,
+      TYPE *                     i_expected,
+      std::type_identity_t<TYPE> i_desired,
+      std::memory_order          i_memory_order = std::memory_order_seq_cst) noexcept
+    {
+        DENSITY_ASSERT(address_is_aligned(i_atomic, std::atomic_ref<TYPE>::required_alignment));
+
+        return std::atomic_ref<TYPE>(*i_atomic).compare_exchange_weak(
+          *i_expected, i_desired, i_memory_order);
+    }
+
+#else // C++11, C++14 and C++17, or std::atomic_ref not available
+
     /** Similar to <a href="http://en.cppreference.com/w/cpp/atomic/atomic_load">std::atomic_load</a> but operates on fundamental types.
         This function has a limited support: availability depends on the compiler, the target architecture, and the type of the variable.
         \n Overloads not available are declared as deleted.
@@ -37,6 +159,12 @@ namespace density
             <td>g++/clang</td>
             <td>any</td>
             <td>uintptr_t</td>
+        </tr>
+        <tr>
+            <td>any, with C++20 and std::atomic_ref</td>
+            <td>any</td>
+            <td>every trivially copyable type for which std::atomic_ref is always lock-free, and doesn't require more
+                alignment than the type itself</td>
         </tr>
         </table> */
     template <typename TYPE>
@@ -69,6 +197,12 @@ namespace density
             <td>any</td>
             <td>uintptr_t</td>
         </tr>
+        <tr>
+            <td>any, with C++20 and std::atomic_ref</td>
+            <td>any</td>
+            <td>every trivially copyable type for which std::atomic_ref is always lock-free, and doesn't require more
+                alignment than the type itself</td>
+        </tr>
         </table> */
     template <typename TYPE>
     void raw_atomic_store(
@@ -100,6 +234,12 @@ namespace density
             <td>g++/clang</td>
             <td>any</td>
             <td>uintptr_t</td>
+        </tr>
+        <tr>
+            <td>any, with C++20 and std::atomic_ref</td>
+            <td>any</td>
+            <td>every trivially copyable type for which std::atomic_ref is always lock-free, and doesn't require more
+                alignment than the type itself</td>
         </tr>
         </table> */
     template <typename TYPE>
@@ -134,6 +274,12 @@ namespace density
             <td>g++/clang</td>
             <td>any</td>
             <td>uintptr_t</td>
+        </tr>
+        <tr>
+            <td>any, with C++20 and std::atomic_ref</td>
+            <td>any</td>
+            <td>every trivially copyable type for which std::atomic_ref is always lock-free, and doesn't require more
+                alignment than the type itself</td>
         </tr>
         </table> */
     template <typename TYPE>
@@ -432,6 +578,12 @@ namespace density
             <td>any</td>
             <td>uintptr_t</td>
         </tr>
+        <tr>
+            <td>any, with C++20 and std::atomic_ref</td>
+            <td>any</td>
+            <td>every trivially copyable type for which std::atomic_ref is always lock-free, and doesn't require more
+                alignment than the type itself</td>
+        </tr>
         </table> */
     template <typename TYPE>
     bool raw_atomic_compare_exchange_strong(
@@ -469,6 +621,12 @@ namespace density
             <td>any</td>
             <td>uintptr_t</td>
         </tr>
+        <tr>
+            <td>any, with C++20 and std::atomic_ref</td>
+            <td>any</td>
+            <td>every trivially copyable type for which std::atomic_ref is always lock-free, and doesn't require more
+                alignment than the type itself</td>
+        </tr>
         </table> */
     template <typename TYPE>
     bool raw_atomic_compare_exchange_weak(
@@ -480,5 +638,7 @@ namespace density
         return raw_atomic_compare_exchange_weak(
           i_atomic, i_expected, i_desired, i_memory_order, i_memory_order);
     }
+
+#endif // DENSITY_RAW_ATOMIC_USE_ATOMIC_REF
 
 } // namespace density

@@ -149,8 +149,9 @@ namespace density
           between the deallocation-side zeroing/push and the pin-count check;
         - the multiple-consumer head loads ControlBlock::m_next with mem_relaxed, where
           an acquire is needed to see the content of newly linked (zeroed) pages;
-        - on MSVC, raw_atomic_load with memory_order_relaxed is a plain non-volatile
-          load with no compiler barrier, so loops of relaxed loads can be hoisted. */
+        - on MSVC, before C++20, raw_atomic_load with memory_order_relaxed is a plain
+          non-volatile load with no compiler barrier, so loops of relaxed loads can be
+          hoisted. In C++20 the raw atomics use std::atomic_ref. */
     constexpr bool enable_relaxed_atomics = false;
 
     template <size_t PAGE_CAPACITY_AND_ALIGNMENT> class basic_default_allocator;

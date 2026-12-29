@@ -622,7 +622,8 @@ model (compiler reordering alone could break them on x86):
   page (the single-consumer head gets this right);
 - on MSVC, `raw_atomic_load` with `memory_order_relaxed` compiles to a plain
   non-volatile load with no compiler barrier, so a spin loop of relaxed loads can be
-  hoisted into an infinite loop.
+  hoisted into an infinite loop. In C++20 the raw atomics are now implemented with
+  `std::atomic_ref`, that does not have this problem. In C++11, C++14 and C++17 nothing has changed.
 
 The comment on the constant now says exactly this, so nobody flips the switch
 expecting only "untested on ARM".

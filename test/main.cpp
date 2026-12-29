@@ -91,6 +91,8 @@ namespace density_tests
 
     void type_fetaures_tests();
 
+    void raw_atomic_tests(std::ostream & i_ostream);
+
     void aligned_allocation_tests();
 
 } // namespace density_tests
@@ -199,6 +201,11 @@ void do_tests(const TestSettings & i_settings, std::ostream & i_ostream, uint32_
     }
 
     type_fetaures_tests();
+
+    if (i_settings.should_run("raw_atomic"))
+    {
+        raw_atomic_tests(i_ostream);
+    }
 
     if (i_settings.should_run("aligned_allocation"))
     {
