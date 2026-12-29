@@ -1,4 +1,4 @@
 var searchData=
 [
-  ['volatile_5fdynamic_5freference',['volatile_dynamic_reference',['../namespacedensity.html#a612856f24c1ae07296f5a87f6f456b0d',1,'density']]]
+  ['underlying_5fallocator_0',['underlying_allocator',['../classdensity_1_1lifo__allocator.html#aec51b97896660342ea4809c91ca70337',1,'density::lifo_allocator::underlying_allocator'],['../classdensity_1_1lifo__object__stack.html#aec51b97896660342ea4809c91ca70337',1,'density::lifo_object_stack::underlying_allocator']]]
 ];

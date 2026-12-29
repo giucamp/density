@@ -26,6 +26,16 @@ version 2.00.00 - API BREAKING - changes:
     - the default constructor of conc_heter_queue is no more constexpr (it was never usable in a constant expression)
     - added the template parameter WAITING_SUPPORT to lf_heter_queue and lf_function_queue. If it is waiting_enabled they have the same
         functions to wait for an element. The default is waiting_disabled, that doesn't change the generated code
+    - all the queues that can wait have the functions close and is_closed: close wakes all the threads that wait. They consume the elements still in the
+        queue, and then the functions that wait return an empty result
+    - conc_heter_queue and conc_function_queue can move all the elements to a heter_queue or function_queue, locking the mutex only once: try_take_all,
+        take_all, try_take_all_for and try_take_all_until
+    - assigning to a consume operation that is not empty cancels it. heter_queue and conc_heter_queue committed it, and the element was lost
+    - fixed many bugs of the concurrent queues, of the page allocator and of builtin_optional. They are described in doc/thread_safety_fixes.md
+    - the consumes of the lock-free queues respect the order of the puts. When they don't need to, the template argument consistency_relaxed is faster
+    - added a benchmark of the concurrent queues under contention. The results are in doc/queue_contention_benchmark.md
+    - the tests are executed by GitHub Actions with gcc, clang and msvc, on x64, x86 and arm64. The minimum version of cmake is 3.5, and the version 4
+        is supported
 
 version 1.04.01 - changes:
     - fixed crash when raw_atomic_compare_exchange_strong failed and m_next_ptr was set to 0 (causing move_next called for an empty consume)

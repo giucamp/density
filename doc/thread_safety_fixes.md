@@ -571,14 +571,82 @@ locks the mutex, and checks that the function waits for it.
 
 ---
 
+## Bug 14 — assigning to a consume that was not finished lost an element
+
+**Severity: high (elements lost). Affected: `heter_queue` and `conc_heter_queue`, with both `consume_operation` and
+`reentrant_consume_operation`.**
+
+### The problem
+
+A consume that is destroyed before `commit` is canceled: the element remains in the queue. The move assignment has to end
+the operation of the target too, but it committed the operation instead of canceling it:
+
+```cpp
+auto consume = queue.try_start_consume(); // consume of the first element
+consume = other_queue.try_start_consume(); // the first element was destroyed and removed from queue
+```
+
+The element was lost without any error. The lock-free and the spin-locking queues already canceled the operation.
+
+### How it showed up
+
+By comparing the move assignments of the four queues.
+
+### The fix
+
+The move assignment cancels the operation of the target, like the destructor does. This is now documented in all the
+queues. `conc_heter_queue` does it with the mutex locked, and then wakes a thread that waits for an element, because the
+element of the canceled operation can be consumed again.
+
+`test/tests/common_queue_regression_tests.cpp` does the same checks on all the queues.
+
+---
+
+## Bug 15 — a huge raw block could be allocated in memory that didn't exist
+
+**Severity: high (memory corruption), but only with absurd sizes. Affected: `raw_allocate` and `raw_allocate_copy` of the
+put transactions.**
+
+### The problem
+
+- `heter_queue`, and so `conc_heter_queue`, add the size of the block to the address of the end of the queue, and then
+  check if the result is in the same page. With a size near to the maximum of `size_t` the address overflowed, the block
+  seemed to fit in the page, and the function returned a pointer to memory that was not allocated. The multiple-producer
+  tail of `sp_heter_queue` had the same problem when it aligned the size.
+- in all the queues `raw_allocate_copy` multiplied the number of elements by their size without checking the overflow. The
+  block could be much smaller than the range to copy.
+
+### The fix
+
+The size computations saturate to the maximum of `size_t`, and a block bigger than a page is always requested to the
+allocator, that fails with `std::bad_alloc` (or a null pointer, in the functions with `try_`). The puts of a type known at
+compile time don't have any new check.
+
+---
+
 ## Smaller fixes
+
+- **`consume_operation::queue()`** of `sp_heter_queue`, and `reentrant_consume_operation::queue()` of `sp_heter_queue`
+  and `conc_heter_queue`, returned a queue even if the consume was empty, while they are documented to return `nullptr`.
+
+- **Huge alignments in 32-bit programs.** `lifo_object_stack::allocate`, and `raw_allocate` of the queues with a size of
+  zero, aligned the address before checking if the block fits in the page. If the pointers have 32 bits and the alignment
+  is 256 MiB or more, the address could wrap to zero, and the function returned a wrong pointer.
+
+- **`conc_heter_queue` in Visual Studio 2017.** After it became able to wait, its default constructor was deleted by this
+  compiler, because the constructor of `std::condition_variable` is not `noexcept`. No version was released with this bug.
+
+- **`SingletonPtr::get()`** didn't compile: it returned a reference instead of a pointer. No one called it.
+
+- **Uninitialized members** in the default constructors of the operations of `heter_queue`. They were never read, but the
+  compilers gave a warning in the code of the user.
 
 - **Overflow with huge raw blocks.** `raw_allocate(size, alignment)` with a size near to the maximum of
   `size_t` overflowed the computation of the size of the block: the multiple-producer queues returned a
   block much smaller than requested, and the single-producer ones never returned. It now fails like any
   other allocation that is too big.
 
-- **`consume_operation::queue()`** returned the queue even if the consume was empty, while it is documented
+- **`consume_operation::queue()`** of `lf_heter_queue` returned the queue even if the consume was empty, while it is documented
   to return `nullptr`. The same for `reentrant_consume_operation`.
 
 - **Weak `compare_exchange` in the helper of the sequential consistent tail.** Its result is ignored, so a

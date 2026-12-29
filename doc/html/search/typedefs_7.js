@@ -1,4 +1,4 @@
 var searchData=
 [
-  ['tuple_5ftype',['tuple_type',['../classdensity_1_1runtime__type.html#af517350859287a48e8de74ae2163aaa0',1,'density::runtime_type']]]
+  ['stack_5ftype_0',['stack_type',['../classdensity_1_1lifo__frame.html#a4ecd675b24021586ffe896509c121f4a',1,'density::lifo_frame']]]
 ];
