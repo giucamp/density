@@ -1,4 +1,4 @@
-cmake_minimum_required (VERSION 3.1)
+cmake_minimum_required (VERSION 3.5...4.0)
 project (density_bench)
 
 include_directories(".")

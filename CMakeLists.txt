@@ -1,4 +1,4 @@
-cmake_minimum_required (VERSION 3.1)
+cmake_minimum_required (VERSION 3.5...4.0)
 project (density_test)
 
 OPTION(DENSITY_DEBUG "Enable debug checks" OFF)
@@ -33,14 +33,9 @@ include_directories("include")
 
 SET(COMPILER_EXTRA "" CACHE STRING "additional compiler options")
 
-IF(DEFINED ${CMAKE_BUILD_TYPE})
-    IF(${CMAKE_BUILD_TYPE} STREQUAL Debug)
-        message("debug mode")
-        ADD_DEFINITIONS(-DDENSITY_DEBUG)
-        ADD_DEFINITIONS(-DDENSITY_DEBUG_INTERNAL)
-    ELSE()
-        message("release mode")
-    ENDIF()
+# some source files instantiate a lot of templates. This must be before the target
+IF(MSVC)
+    add_compile_options(/bigobj)
 ENDIF()
 
 add_executable(density_test
@@ -142,7 +137,7 @@ elseif ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU")
 	MESSAGE( STATUS "will compile with g++")
 	IF(THREAD_SANITIZER)
 		MESSAGE( STATUS "THREAD SANITIZER IS ON")
-		set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=thread -fuse-ld=gold")
+		set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=thread")
 	ENDIF()
 	IF(CODE_COVERAGE)
 		MESSAGE( STATUS "CODE COVERAGE IS ON")
@@ -151,7 +146,11 @@ elseif ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU")
 	TARGET_LINK_LIBRARIES(density_test pthread)
 elseif ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "MSVC")
 	MESSAGE( STATUS "will compile with msvc")
-	add_compile_options(/bigobj)
 endif()
+
+# a debug build enables the checks, also with the generators that have many configurations
+target_compile_definitions(density_test PRIVATE
+	$<$<CONFIG:Debug>:DENSITY_DEBUG>
+	$<$<CONFIG:Debug>:DENSITY_DEBUG_INTERNAL>)
 
 install (TARGETS density_test DESTINATION bin)
