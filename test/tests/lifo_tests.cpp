@@ -14,6 +14,7 @@
 #include "../test_framework/threading_extensions.h"
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <density/lifo.h>
 #include <limits>
@@ -100,19 +101,32 @@ namespace density_tests
         density::lifo_array<TestObject<SIZE, ALIGNMENT>> m_array;
     };
 
-    template <typename CONTENT_GENERATOR> class LifoBufferWithBackup : public ILifoTestItem
+    /** Fills a memory range with random bytes. Only the seed is taken from i_random: the buffers are big, and in the
+        exception tests they are filled thousands of times. Using a distribution for every byte these tests take most of the
+        time of the whole test program, especially in the debug builds. */
+    void fill_with_random_bytes(std::mt19937 & i_random, unsigned char * i_dest, size_t i_size)
+    {
+        uint64_t state = i_random();
+        while (i_size > 0)
+        {
+            state             = state * 6364136223846793005u + 1442695040888963407u;
+            auto const word   = state ^ (state >> 32); // the lower bits of state have a short period
+            auto const length = i_size < sizeof(word) ? i_size : sizeof(word);
+            std::memcpy(i_dest, &word, length);
+            i_dest += length;
+            i_size -= length;
+        }
+    }
+
+    class LifoBufferWithBackup : public ILifoTestItem
     {
       public:
-        LifoBufferWithBackup(const CONTENT_GENERATOR & i_content_generator)
-            : m_content_generator(i_content_generator)
-        {
-        }
+        LifoBufferWithBackup() = default;
 
-        LifoBufferWithBackup(const CONTENT_GENERATOR & i_content_generator, size_t i_size)
-            : m_content_generator(i_content_generator), m_buffer(i_size)
+        LifoBufferWithBackup(std::mt19937 & i_random, size_t i_size) : m_buffer(i_size)
         {
-            auto const buffer_bytes = static_cast<unsigned char *>(m_buffer.data());
-            std::generate(buffer_bytes, buffer_bytes + i_size, m_content_generator);
+            fill_with_random_bytes(
+              i_random, static_cast<unsigned char *>(m_buffer.data()), i_size);
 
             m_backup.insert(
               m_backup.end(),
@@ -142,8 +156,7 @@ namespace density_tests
             {
                 // generate new content
                 auto const buffer_bytes = static_cast<unsigned char *>(m_buffer.data());
-                std::generate(
-                  buffer_bytes + old_size, buffer_bytes + new_size, m_content_generator);
+                fill_with_random_bytes(i_random, buffer_bytes + old_size, new_size - old_size);
                 memcpy(m_backup.data() + old_size, buffer_bytes + old_size, new_size - old_size);
             }
 
@@ -153,7 +166,6 @@ namespace density_tests
         ~LifoBufferWithBackup() { check(); }
 
       private:
-        CONTENT_GENERATOR          m_content_generator;
         density::lifo_buffer       m_buffer;
         std::vector<unsigned char> m_backup;
     };
@@ -171,9 +183,34 @@ namespace density_tests
         // test lifo_array<std::string>
         static std::unique_ptr<ILifoTestItem> make_string_array_test(std::mt19937 & i_random)
         {
-            auto const size = std::uniform_int_distribution<size_t>(0, 0xFFF)(i_random);
+            /* Only one string requires memory from the heap, because in the debug builds allocating thousands of strings is
+                slow. The strings are different, to detect also the arrays that overlap other arrays of strings. */
+            static const std::string strings[] = {"This is a very long string...",
+                                                  "one",
+                                                  "two",
+                                                  "three",
+                                                  "four",
+                                                  "five",
+                                                  "six",
+                                                  "seven",
+                                                  "eight",
+                                                  "nine",
+                                                  "ten",
+                                                  "eleven",
+                                                  "twelve",
+                                                  "thirteen",
+                                                  "fourteen",
+                                                  ""};
+            static constexpr size_t string_count = sizeof(strings) / sizeof(strings[0]);
+
+            // about half of the arrays are bigger than half a page, so they are allocated outside the pages
+            auto const size  = std::uniform_int_distribution<size_t>(0, 0x7FF)(i_random);
+            size_t     index = i_random() % string_count;
             return std::unique_ptr<ILifoTestItem>(new LifoArrayWithBackup<std::string>(
-              size, [&i_random] { return std::string("This is a very long string..."); }));
+              size, [&index]() -> const std::string & {
+                  index = (index + 1) % string_count;
+                  return strings[index];
+              }));
         }
 
         // test lifo_array<TestObject<SIZE, ALIGNMENT>>
@@ -188,29 +225,16 @@ namespace density_tests
         // test lifo_buffer(size)
         static std::unique_ptr<ILifoTestItem> make_buffer_test(std::mt19937 & i_random)
         {
-            auto content_generator = [&i_random] {
-                auto const result = std::uniform_int_distribution<unsigned>(
-                  0, std::numeric_limits<unsigned char>::max())(i_random);
-                return static_cast<unsigned char>(result);
-            };
-
             auto const size = std::uniform_int_distribution<size_t>(0, 0xFFFFF)(i_random);
 
             return std::unique_ptr<ILifoTestItem>(
-              new LifoBufferWithBackup<decltype(content_generator)>(content_generator, size));
+              new LifoBufferWithBackup(i_random, size));
         }
 
         // test lifo_buffer()
-        static std::unique_ptr<ILifoTestItem> make_empty_buffer_test(std::mt19937 & i_random)
+        static std::unique_ptr<ILifoTestItem> make_empty_buffer_test(std::mt19937 & /*i_random*/)
         {
-            auto content_generator = [&i_random] {
-                auto const result = std::uniform_int_distribution<unsigned>(
-                  0, std::numeric_limits<unsigned char>::max())(i_random);
-                return static_cast<unsigned char>(result);
-            };
-
-            return std::unique_ptr<ILifoTestItem>(
-              new LifoBufferWithBackup<decltype(content_generator)>(content_generator));
+            return std::unique_ptr<ILifoTestItem>(new LifoBufferWithBackup());
         }
 
         /** \internal Function that for 'i_residual_depth' times calls itself recursively multiple times, or one
