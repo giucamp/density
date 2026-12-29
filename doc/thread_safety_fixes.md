@@ -93,6 +93,9 @@ configuration leaked, because it is the only one with this pool mismatch.
 
 ### The fix
 
+> **Superseded.** This fix stopped the leak, but it introduced a race with the producers that help
+> each other: see bug 7 for the race and for the current solution.
+
 `s_deallocate_zeroed_pages` is now `true` for this tail
 (`lf_queue_tail_multiple_seq_cst.h`). The head zeroes each block as it consumes it and
 returns pages with `deallocate_page_zeroed()`, so they go back into the pool the tail
@@ -326,7 +329,192 @@ before rethrowing, so another thread can retry the construction.
 
 ---
 
+## Bug 7 — a late helper could write in a consumed block (regression of the fix of bug 1)
+
+**Severity: high (memory corruption). Affected: `lf_heter_queue` with multiple producers and
+sequential consistency — the default configuration.**
+
+### The problem
+
+A put on this tail has two steps: move `m_tail` to a *transient* value, then write `m_next` in the new
+block. If another producer finds a transient tail it helps: it pins the page, checks that the tail has not
+changed, and does `compare_exchange(m_next, 0 → next | Busy)`. The expected value zero means "the block is
+virgin". With the fix of bug 1 zero could also mean "consumed":
+
+| helper | other threads |
+|---|---|
+| pins the page, the tail is still transient ✓ | |
+| | the owner of the block completes the put |
+| | a consumer consumes the element and **zeroes the block** |
+| `compare_exchange(m_next, 0 → next \| Busy)` succeeds | |
+
+The dead block is now dirty, and its page goes in the pool of the *zeroed* pages. Whoever gets it (this
+queue, another queue, or a user of `allocate_page_zeroed`) finds garbage: a consumer that reaches the dirty
+block before its new owner has written `m_next` follows a stale pointer.
+
+### How it showed up
+
+An allocator that checks the pages returned by `allocate_page_zeroed` found dirty pages in every run with
+more than one producer, from a few to tens of thousands in 5 seconds. In about half of the runs
+ThreadSanitizer reports the consequence: a consumer that, in `move_next`, reads as a control block the
+memory in which a producer is constructing an element.
+
+### The fix
+
+`s_deallocate_zeroed_pages` is again `false` for this tail, so a consumed block never returns to zero.
+The leak of bug 1 is solved on the other side: `create_page` allocates and deallocates non-zeroed pages, and
+zeroes them itself. At that point the page is not pinned, so there can't be any helper. The page is zeroed
+once by the producer rather than block by block by the consumers.
+
+The fixes from bug 7 to bug 10, measured together, don't change the throughput (within a few percent) up to one thread per
+core. With 96 threads on 32 logical cores the throughput is about 20% lower. The cause has not been investigated.
+
+---
+
+## Bug 8 — every multiple-producer queue leaked a page when destroyed
+
+**Severity: medium.** The destructor returned the last page with `deallocate_page`, but the page came from
+the pool of the zeroed pages. It is the pool mismatch of bug 1, once per queue: 4000 queues created and
+destroyed one after the other leaked 256 MB. The relaxed tail now zeroes the end control block (the only one
+that the head leaves non-zero) and uses `deallocate_page_zeroed`. The other tail doesn't use zeroed pages
+anymore (bug 7).
+
+---
+
+## Bug 9 — a suspended producer could block the lock-free puts of the others
+
+**Severity: medium (progress guarantee).** To switch page a producer links the new page to the end control
+block, and then moves `m_tail`. If it is suspended between the two steps, the other producers complete the
+switch reading the link. But the consumers zero the end control block when they leave the page: after that
+the link is lost, and the other producers spin until the first one resumes, even with `progress_lock_free`.
+Now the consumers complete the switch (`complete_page_switch`) before zeroing the link.
+
+---
+
+## Bug 10 — ABA problem in the check of bug 2
+
+**Severity: low (needs a thread suspended for a whole recycle of a page).** A consumer trusts a zero only if
+`m_head` is still equal to `m_begin_head`. But when the iteration moved to another page, the first page was
+unpinned: it could be recycled, and `m_head` could advance and then return to the same address. In this case
+a queue that always contained a committed element was reported as empty. The page in which the iteration
+begins is now pinned until the iteration ends (`m_begin_pin`).
+
+---
+
+## Bug 11 — an element could be consumed before an older one
+
+**Severity: medium (the FIFO order was not respected). Affected: `lf_heter_queue` and `sp_heter_queue`, with any
+cardinality.**
+
+### The problem
+
+The consumers skip the elements that are still being produced, otherwise a suspended producer would block
+them. But a skipped element may be committed soon after:
+
+| consumer | producer |
+|---|---|
+| finds A busy, skips it | |
+| | commits A |
+| | puts B |
+| finds B, and consumes it before A | |
+
+### How it showed up
+
+With plain `push` up to about 100 elements per million were consumed out of order, even with a single producer
+and a single consumer.
+
+### The fix
+
+The consumer remembers the elements it has skipped because they were still being produced. When it finds a
+consumable element it reads them again. If one of them has been committed in the meanwhile, the consumer moves back
+to it, and checks again the ones before it. Otherwise it consumes the element it has found. This is lock-free: the
+consumer moves back only if another thread has committed an element.
+
+Some details:
+
+- An element that another thread is consuming does not have to be read again. To distinguish it from an
+  element that is being produced, the consumers now set `LfQueue_Consuming`, that is `LfQueue_Busy` and
+  `LfQueue_InvalidNextPage` (the latter had no meaning on an element).
+- If the consumer reaches the end of the queue the consume just fails, with no other check.
+- The skipped elements are read again, so their pages must remain pinned.
+- The consumer remembers up to 64 elements (`LfQueue_SkippedPuts`). If they are more, it iterates again from the
+  beginning of the queue, and consumes the element only if it is again the first consumable one.
+- If a consume is *canceled*, its element is consumable again, but the consumers that are iterating in the
+  meanwhile may have already skipped it. This can't be avoided without a version number in the control block.
+
+This is done only if the queue is sequential consistent (`s_ordered_consume`). With `consistency_relaxed` the
+consumers behave as before. `sp_heter_queue` is always sequential consistent.
+
+### How it was verified
+
+The algorithm was checked with a small model checker that explores all the interleavings of random programs (up
+to 4 threads and 6 elements) and compares the results with those of a linearizable queue: no violation, while
+the old algorithm and some wrong variants (for example not checking again after having moved back) are detected. The
+programs with canceled consumes were checked against the weaker guarantee described above. Then a stress
+program recorded when every put and consume began and ended, and checked the order between all the threads, also
+with the capacity of the array reduced to 1 and 2.
+
+### Cost
+
+On a machine with 32 logical cores the throughput is the same as before this fix, within the noise (from 96% to 107%, depending
+on the number of threads), even with a producer always suspended in the middle of a put. The exception is a
+queue with more than 64 puts in progress at the same time: the generic tests, that do this on purpose, take from 1.6
+to 1.9 times as long.
+
+---
+
+## Bug 12 — a consumer could get an element of another queue
+
+**Severity: high (memory corruption). Affected: `lf_heter_queue` and `sp_heter_queue` with multiple consumers.**
+
+### The problem
+
+To move to the next page a consumer pins it, and then has to check that it has not been recycled before the pin.
+It read again the pointer to the next page: if it had not been zeroed, the next page was supposed to be
+still in use. But the consumer that retires a page first moves `m_head` to the next one, and *then* zeroes the
+pointer:
+
+| consumer 1 | consumer 2 | other threads |
+|---|---|---|
+| reads the pointer to the page P2 | | |
+| | moves `m_head` to P2 | |
+| | | consume all the elements of P2, and deallocate it |
+| | | another queue allocates P2 |
+| pins P2, the pointer is not zero ✓ | | |
+| iterates on P2, that is in another queue | | |
+| | zeroes the pointer to P2 | |
+
+The pages are shared by all the queues with the same page size, so consumer 1 could consume an element of another
+queue, of any type.
+
+### How it showed up
+
+ThreadSanitizer reported a race between a consumer and the producer that was initializing the page. Then an
+instrumented header, that suspends the consumer 2, reproduced a consume that gets an element of another queue. With
+64 threads on 4 queues, with small pages, it also happened without instrumentation in the builds with
+ThreadSanitizer, a few times per million of elements.
+
+### The fix
+
+After pinning the next page, `move_next` checks that `m_head` is still in the current page, in the page in which
+the iteration began, or in the next page. The first two are pinned, so `m_head` can't have passed through the next
+page. Otherwise the iteration restarts from `m_head`.
+
+---
+
 ## Smaller fixes
+
+- **Overflow with huge raw blocks.** `raw_allocate(size, alignment)` with a size near to the maximum of
+  `size_t` overflowed the computation of the size of the block: the multiple-producer queues returned a
+  block much smaller than requested, and the single-producer ones never returned. It now fails like any
+  other allocation that is too big.
+
+- **`consume_operation::queue()`** returned the queue even if the consume was empty, while it is documented
+  to return `nullptr`. The same for `reentrant_consume_operation`.
+
+- **Weak `compare_exchange` in the helper of the sequential consistent tail.** Its result is ignored, so a
+  spurious failure (possible on ARM, not on x86) would have hidden the next elements to the consumers until
+  the owner of the block completed the put. It is now strong.
 
 - **`DENSITY_LIKELY` evaluated its argument twice.** It was defined as
   `(__builtin_expect((e), true), (e))` — the comma operator discards the hinted
@@ -361,9 +549,9 @@ model (compiler reordering alone could break them on x86):
   increment must be globally visible before the validating load, and the deallocation
   side's zeroing/push must be visible before its pin-count check — that needs
   sequential consistency (or explicit fences), not `relaxed`/`acquire`;
-- the multiple-consumer head reads `m_next` with `mem_relaxed` in several places where
-  an *acquire* is required to see the contents of a newly linked zeroed page (the
-  single-consumer head gets this right);
+- with `consistency_relaxed` the multiple-consumer head reads `m_next` with `mem_relaxed` in
+  several places where an *acquire* is required to see the contents of a newly linked zeroed
+  page (the single-consumer head gets this right);
 - on MSVC, `raw_atomic_load` with `memory_order_relaxed` compiles to a plain
   non-volatile load with no compiler barrier, so a spin loop of relaxed loads can be
   hoisted into an infinite loop.

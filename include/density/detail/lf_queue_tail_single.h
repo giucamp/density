@@ -42,6 +42,10 @@ namespace density
             /* This specialization of LFQueue_Tail does not need zeroed pages */
             constexpr static bool s_deallocate_zeroed_pages = false;
 
+            /** Whether the consumers must respect the order of the elements even if some of them are still
+                being produced when the consume starts (see LFQueue_Head::Consume::start_consume_impl). */
+            constexpr static bool s_ordered_consume = CONSISTENCY_MODEL == consistency_sequential;
+
             /** Whether page switch happens only at the control block returned by get_end_control_block.
                 Used only for assertions. */
             constexpr static bool s_needs_end_control = false;
@@ -119,6 +123,17 @@ namespace density
                 DENSITY_ASSERT_INTERNAL(
                   (i_control_bits & ~(LfQueue_Dead | LfQueue_External | LfQueue_Busy)) == 0);
                 DENSITY_ASSERT_INTERNAL(is_power_of_2(i_alignment) && (i_size % i_alignment) == 0);
+
+                // these sizes never fit in a page, and may overflow the computations below
+                if (i_size > s_end_control_offset)
+                {
+                    // legacy heap allocations can only be blocking
+                    if (guarantee == LfQueue_LockFree || guarantee == LfQueue_WaitFree)
+                        return Allocation{};
+
+                    return Base::template external_allocate<PROGRESS_GUARANTEE>(
+                      i_control_bits, i_size, i_alignment);
+                }
 
                 if (i_alignment < min_alignment)
                 {

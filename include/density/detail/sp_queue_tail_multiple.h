@@ -72,6 +72,10 @@ namespace density
             /** Whether the head should zero the content of pages before deallocating. */
             constexpr static bool s_deallocate_zeroed_pages = false;
 
+            /** Whether the consumers must respect the order of the elements even if some of them are still
+                being produced when the consume starts (see LFQueue_Head::Consume::start_consume_impl). */
+            constexpr static bool s_ordered_consume = true;
+
             /** Whether page switch happens only at the control block returned by get_end_control_block.
                 Used only for assertions. */
             constexpr static bool s_needs_end_control = true;

@@ -5,6 +5,7 @@
 //          http://www.boost.org/LICENSE_1_0.txt)
 
 #pragma once
+#include <cstring>
 
 namespace density
 {
@@ -47,14 +48,17 @@ namespace density
             using typename Base::ControlBlock;
 
             /** Whether the head should zero the content of pages before deallocating.
-                This must be true: this tail allocates pages exclusively with
-                allocate_page_zeroed (the help protocol relies on virgin blocks reading
-                zero), and the page allocator never re-zeroes pages deallocated with
-                deallocate_page to serve zeroed requests. If the head deallocated pages
-                as non-zeroed, every page retired by the queue would be parked forever
-                in the non-zeroed pool, and every new page would come from fresh system
-                memory (unbounded memory growth). */
-            constexpr static bool s_deallocate_zeroed_pages = true;
+                This must be false. A producer that helps an incomplete allocation sets m_next only if it
+                is zero, that is only if the block is virgin. If the head zeroed the consumed blocks, a late
+                helper could find zero in a block already allocated, consumed and zeroed: it would write
+                in a dead block, and the page would return dirty to the pool of the zeroed pages.
+                So the pages of this tail are always allocated and deallocated as non-zeroed, and it is
+                create_page that zeroes them: at that point the page is unpinned, so there are no helpers. */
+            constexpr static bool s_deallocate_zeroed_pages = false;
+
+            /** Whether the consumers must respect the order of the elements even if some of them are still
+                being produced when the consume starts (see LFQueue_Head::Consume::start_consume_impl). */
+            constexpr static bool s_ordered_consume = true;
 
             /** Whether page switch happens only at the control block returned by get_end_control_block.
                 Used only for assertions. */
@@ -135,6 +139,9 @@ namespace density
                   (i_control_bits & ~(LfQueue_Busy | LfQueue_Dead | LfQueue_External)) == 0);
                 DENSITY_ASSERT_INTERNAL(is_power_of_2(i_alignment) && (i_size % i_alignment) == 0);
 
+                bool const   size_is_safe  = i_size <= s_end_control_offset;
+                size_t const original_size = i_size;
+
                 if (i_alignment < min_alignment)
                 {
                     i_alignment = min_alignment;
@@ -149,8 +156,9 @@ namespace density
                 // instantiate a pin-guard - we will use it only in case of contention
                 PinGuard<ALLOCATOR_TYPE, ToDenGuarantee(PROGRESS_GUARANTEE)> scoped_pin(this);
 
+                // the first condition excludes the sizes that would overflow required_size
                 bool const fits_in_page =
-                  required_units <
+                  size_is_safe && required_units <
                   size_min(s_alloc_granularity, s_end_control_offset / s_alloc_granularity);
                 if (fits_in_page)
                 {
@@ -173,6 +181,11 @@ namespace density
                                 DENSITY_ASSUME(required_units < s_alloc_granularity);
                                 if (m_tail.compare_exchange_weak(tail, transient_tail, mem_relaxed))
                                 {
+                                    // the block is virgin, or another producer has helped us
+                                    DENSITY_ASSERT_INTERNAL(
+                                      raw_atomic_load(&new_control->m_next, mem_relaxed) == 0 ||
+                                      raw_atomic_load(&new_control->m_next, mem_relaxed) ==
+                                        future_tail + LfQueue_Busy);
                                     raw_atomic_store(
                                       &new_control->m_next,
                                       future_tail + i_control_bits,
@@ -243,9 +256,12 @@ namespace density
                                 }
                             }
 
-                            // Note: NEEDS ZEROED-PAGES
+                            /* Note: this needs virgin blocks to be zeroed, and consumed blocks not to be zeroed
+                                (see s_deallocate_zeroed_pages). The strong version is necessary: after a spurious
+                                failure we would move m_tail past a block whose m_next is still zero, hiding to
+                                the consumers the next elements. */
                             uintptr_t expected_next = 0;
-                            raw_atomic_compare_exchange_weak(
+                            raw_atomic_compare_exchange_strong(
                               &incomplete_control->m_next,
                               &expected_next,
                               uintptr_t(next + LfQueue_Busy),
@@ -264,7 +280,7 @@ namespace density
                         return Allocation{};
 
                     return Base::template external_allocate<PROGRESS_GUARANTEE>(
-                      i_control_bits, i_size, i_alignment);
+                      i_control_bits, size_is_safe ? i_size : original_size, i_alignment);
                 }
             }
 
@@ -286,6 +302,18 @@ namespace density
             }
 
             ControlBlock * get_initial_page() const noexcept { return m_initial_page.load(); }
+
+            /** Moves the tail from the end control block of a page to the next page, if the producer that
+                has linked the next page has not done it yet. The consumers call this function before zeroing
+                the end control block: after that the other producers couldn't find the next page anymore, and
+                they would have to wait for that producer, breaking the lock-freedom. */
+            void complete_page_switch(
+              ControlBlock * i_end_control, ControlBlock * i_next_page) noexcept
+            {
+                auto expected_tail = reinterpret_cast<uintptr_t>(i_end_control);
+                m_tail.compare_exchange_strong(
+                  expected_tail, reinterpret_cast<uintptr_t>(i_next_page));
+            }
 
           private:
             /** Handles a page overflow of the tail. This function may allocate a new page.
@@ -372,22 +400,29 @@ namespace density
                     }
                     // now the end control block is pinned, we can safely access it
 
-                    // allocate and setup a new page
-                    auto new_page = create_page(i_progress_guarantee);
-                    if (new_page == nullptr)
+                    ControlBlock * new_page      = nullptr;
+                    uintptr_t      expected_next = raw_atomic_load(&i_end_control->m_next, mem_acquire);
+                    if (expected_next == LfQueue_InvalidNextPage)
                     {
-                        return nullptr;
+                        // allocate and setup a new page
+                        new_page = create_page(i_progress_guarantee);
+                        if (new_page == nullptr)
+                        {
+                            return nullptr;
+                        }
                     }
 
-                    uintptr_t expected_next = LfQueue_InvalidNextPage;
-                    if (!raw_atomic_compare_exchange_strong(
-                          &i_end_control->m_next,
-                          &expected_next,
-                          reinterpret_cast<uintptr_t>(new_page) + LfQueue_Dead))
+                    if (
+                      new_page == nullptr ||
+                      !raw_atomic_compare_exchange_strong(
+                        &i_end_control->m_next,
+                        &expected_next,
+                        reinterpret_cast<uintptr_t>(new_page) + LfQueue_Dead))
                     {
                         /* Some other thread has already linked a new page. We discard the page we
-                            have just allocated. */
-                        discard_created_page(new_page);
+                            have just allocated, if any. */
+                        if (new_page != nullptr)
+                            discard_created_page(new_page);
 
                         /* So i_end_control->m_next may now be the pointer to the next page
                             or 0 (if the page has been consumed in the meanwhile). */
@@ -454,11 +489,14 @@ namespace density
             {
                 auto const new_page = static_cast<ControlBlock *>(
                   i_progress_guarantee == LfQueue_Throwing
-                    ? ALLOCATOR_TYPE::allocate_page_zeroed()
-                    : ALLOCATOR_TYPE::try_allocate_page_zeroed(
+                    ? ALLOCATOR_TYPE::allocate_page()
+                    : ALLOCATOR_TYPE::try_allocate_page(
                         ToDenGuarantee(i_progress_guarantee)));
                 if (new_page != nullptr)
                 {
+                    // see the comment of s_deallocate_zeroed_pages
+                    std::memset(static_cast<void *>(new_page), 0, s_end_control_offset);
+
                     ControlBlock * const new_page_end_block = get_end_control_block(new_page);
                     raw_atomic_store(
                       &new_page_end_block->m_next, uintptr_t(LfQueue_InvalidNextPage));
@@ -475,9 +513,7 @@ namespace density
 
             void discard_created_page(ControlBlock * i_new_page) noexcept
             {
-                ControlBlock * const new_page_end_block = get_end_control_block(i_new_page);
-                raw_atomic_store(&new_page_end_block->m_next, uintptr_t(0));
-                ALLOCATOR_TYPE::deallocate_page_zeroed(i_new_page);
+                ALLOCATOR_TYPE::deallocate_page(i_new_page);
             }
 
           private: // data members

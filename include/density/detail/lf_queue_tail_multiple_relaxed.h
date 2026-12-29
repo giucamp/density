@@ -46,6 +46,10 @@ namespace density
             /** Whether the head should zero the content of pages before deallocating. */
             constexpr static bool s_deallocate_zeroed_pages = true;
 
+            /** Whether the consumers must respect the order of the elements even if some of them are still
+                being produced when the consume starts (see LFQueue_Head::Consume::start_consume_impl). */
+            constexpr static bool s_ordered_consume = false;
+
             /** Whether page switch happens only at the control block returned by get_end_control_block.
                 Used only for assertions. */
             constexpr static bool s_needs_end_control = true;
@@ -71,7 +75,7 @@ namespace density
 
             LFQueue_Tail & operator=(LFQueue_Tail && i_source) noexcept
             {
-                LFQueue_Tail::swap(*this, i_source);
+                swap(*this, i_source);
                 return *this;
             }
 
@@ -97,7 +101,10 @@ namespace density
                 auto const tail = m_tail.load();
                 if (tail != s_invalid_control_block)
                 {
-                    ALLOCATOR_TYPE::deallocate_page(reinterpret_cast<void *>(tail));
+                    /* The head has already zeroed all the blocks, only the end control block is left. The
+                        page must return to the pool of the zeroed pages, where create_page got it: that is
+                        the only pool this tail allocates from, so otherwise every queue would leak a page. */
+                    discard_created_page(tail);
                 }
             }
 
@@ -121,6 +128,17 @@ namespace density
                 DENSITY_ASSERT_INTERNAL(
                   (i_control_bits & ~(LfQueue_Busy | LfQueue_Dead | LfQueue_External)) == 0);
                 DENSITY_ASSERT_INTERNAL(is_power_of_2(i_alignment) && (i_size % i_alignment) == 0);
+
+                // these sizes never fit in a page, and may overflow the computations below
+                if (i_size > s_end_control_offset)
+                {
+                    // legacy heap allocations can only be blocking
+                    if (guarantee == LfQueue_LockFree || guarantee == LfQueue_WaitFree)
+                        return Allocation{};
+
+                    return Base::template external_allocate<PROGRESS_GUARANTEE>(
+                      i_control_bits, i_size, i_alignment);
+                }
 
                 if (i_alignment < min_alignment)
                 {
@@ -329,6 +347,18 @@ namespace density
             ControlBlock * get_initial_page() const noexcept
             {
                 return reinterpret_cast<ControlBlock *>(m_initial_page.load());
+            }
+
+            /** Moves the tail from the end control block of a page to the next page, if the producer that
+                has linked the next page has not done it yet. The consumers call this function before zeroing
+                the end control block: after that the other producers couldn't find the next page anymore, and
+                they would have to wait for that producer, breaking the lock-freedom. */
+            void complete_page_switch(
+              ControlBlock * i_end_control, ControlBlock * i_next_page) noexcept
+            {
+                auto expected_tail = reinterpret_cast<uintptr_t>(i_end_control);
+                m_tail.compare_exchange_strong(
+                  expected_tail, reinterpret_cast<uintptr_t>(i_next_page));
             }
 
           private:

@@ -175,13 +175,45 @@ namespace density
                     return true;
                 }
 
+                /** See the comment on the same function of the multiple consumers head */
+                DENSITY_NO_INLINE void recheck_skipped_puts(LfQueue_SkippedPuts & i_skipped) noexcept
+                {
+                    for (uint32_t i = 0; i < i_skipped.m_count;)
+                    {
+                        auto const block    = i_skipped.m_blocks[i];
+                        auto const next_ptr = raw_atomic_load(&block->m_next, mem_acquire);
+                        if (
+                          (next_ptr & (LfQueue_Busy | LfQueue_Dead | LfQueue_InvalidNextPage)) == 0)
+                        {
+                            m_control  = block;
+                            m_next_ptr = next_ptr;
+                            i_skipped.truncate(i);
+                            i = 0;
+                        }
+                        else
+                        {
+                            i++;
+                        }
+                    }
+                }
+
                 /** Tries to start a consume operation. The Consume must be initially empty.
                     If there are no consumable elements, the Consume remains empty (m_next_ptr <= LfQueue_AllFlags).
                     Otherwise m_next_ptr is the value to set on the ControlBox to commit the consume
-                    (it has the LfQueue_Dead flag). */
+                    (it has the LfQueue_Dead flag).
+
+                    If s_ordered_consume is true, the elements are consumed in order. See the comment on the
+                    same function of the multiple consumers head. Here there is no need to pin the pages, because
+                    only this thread can deallocate them. */
                 void start_consume_impl(LFQueue_Head * i_queue) noexcept
                 {
                     DENSITY_ASSERT_INTERNAL(empty());
+
+                    // elements still being produced skipped by the current iteration
+                    LfQueue_SkippedPuts skipped;
+
+                    // used only if skipped overflows: first consumable element found by the previous iteration
+                    ControlBlock * candidate = nullptr;
 
                     begin_iteration(i_queue);
                     while (!empty())
@@ -190,12 +222,29 @@ namespace density
                           (m_next_ptr & (LfQueue_Busy | LfQueue_Dead | LfQueue_InvalidNextPage)) ==
                           0)
                         {
-                            /* found an element to consume, set LfQueue_Busy 
+                            if (
+                              ConstConditional(Base::s_ordered_consume) && !skipped.empty() &&
+                              m_control != candidate)
+                            {
+                                if (!skipped.m_overflow)
+                                {
+                                    recheck_skipped_puts(skipped);
+                                }
+                                else
+                                {
+                                    candidate = m_control;
+                                    skipped.truncate(0);
+                                    begin_iteration(i_queue);
+                                    continue;
+                                }
+                            }
+
+                            /* found an element to consume, set LfQueue_Consuming
                                 todo: the single consumer may probably avoid to do any further atomic
                                     operation on m_control->m_next */
 
                             raw_atomic_store(
-                              &m_control->m_next, m_next_ptr | LfQueue_Busy, mem_relaxed);
+                              &m_control->m_next, m_next_ptr | LfQueue_Consuming, mem_relaxed);
                             m_next_ptr |=
                               LfQueue_Dead; /* this is what we will write in m_control->m_next
                                 when (and if) we will commit the consume */
@@ -204,6 +253,12 @@ namespace density
                         else if ((m_next_ptr & (LfQueue_Busy | LfQueue_Dead)) == LfQueue_Dead)
                         {
                             advance_head();
+                        }
+                        else if (
+                          ConstConditional(Base::s_ordered_consume) &&
+                          (m_next_ptr & LfQueue_Consuming) == LfQueue_Busy)
+                        {
+                            skipped.push(m_control);
                         }
                         move_next();
                     }
@@ -218,7 +273,7 @@ namespace density
                       LfQueue_Dead);
                     DENSITY_ASSERT_INTERNAL(
                       raw_atomic_load(&m_control->m_next, mem_relaxed) ==
-                      m_next_ptr - LfQueue_Dead + LfQueue_Busy);
+                      m_next_ptr - LfQueue_Dead + LfQueue_Consuming);
                 }
 #endif
 
@@ -229,7 +284,7 @@ namespace density
                     consume_dbg_checks();
 #endif
 
-                    // remove LfQueue_Busy and add LfQueue_Dead
+                    // remove LfQueue_Consuming and add LfQueue_Dead
                     raw_atomic_store(&m_control->m_next, m_next_ptr, mem_release);
 
                     clean_dead_elements();
@@ -243,7 +298,7 @@ namespace density
                     consume_dbg_checks();
 #endif
 
-                    // remove LfQueue_Busy and add LfQueue_Dead
+                    // remove LfQueue_Consuming, so that the element is consumable again
                     raw_atomic_store(&m_control->m_next, m_next_ptr - LfQueue_Dead, mem_release);
                     m_next_ptr = 0;
                 }
@@ -287,6 +342,9 @@ namespace density
 
                         if (Base::s_deallocate_zeroed_pages)
                         {
+                            if (!is_same_page)
+                                m_queue->Base::complete_page_switch(m_control, next);
+
                             raw_atomic_store(&m_control->m_next, uintptr_t(0));
                         }
 

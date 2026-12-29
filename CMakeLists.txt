@@ -105,6 +105,7 @@ add_executable(density_test
 	test/tests/lifo_object_stack_tests.cpp
 	test/tests/type_fetaures_tests.cpp
 	test/tests/aligned_allocation_tests.cpp
+	test/tests/lf_heter_queue_regression_tests.cpp
 	test/tests/user_data_stack.cpp
 	test/test_framework/density_test_common.cpp
 	test/test_framework/dynamic_type.cpp

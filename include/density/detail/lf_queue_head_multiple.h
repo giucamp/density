@@ -21,6 +21,12 @@ namespace density
           protected:
             using ControlBlock = typename Base::ControlBlock;
 
+            /** Memory order used to read the state of the blocks during an iteration. The ordered consume needs
+                an acquire: if an element is observed as committed, all the elements committed before it must be
+                observed as committed too. */
+            constexpr static std::memory_order s_iteration_order =
+              Base::s_ordered_consume ? mem_acquire : mem_relaxed;
+
             constexpr LFQueue_Head() noexcept {}
 
             constexpr LFQueue_Head(ALLOCATOR_TYPE && i_allocator) noexcept
@@ -96,6 +102,11 @@ namespace density
                        begin_iteration). Used to tell a genuine null-terminator apart from a
                        block that was consumed and zeroed by other consumers after this
                        iteration began: the latter implies that m_head has advanced since. */
+                ControlBlock * m_begin_pin =
+                  nullptr; /**< If not null, address in the page of m_begin_head, that is still pinned
+                       even if the iteration has moved to another page. Without this pin the page could
+                       be recycled, and m_head could be again equal to m_begin_head after having advanced
+                       (ABA problem). */
 
                 Consume() noexcept = default;
 
@@ -104,10 +115,12 @@ namespace density
 
                 Consume(Consume && i_source) noexcept
                     : m_queue(i_source.m_queue), m_control(i_source.m_control),
-                      m_next_ptr(i_source.m_next_ptr), m_begin_head(i_source.m_begin_head)
+                      m_next_ptr(i_source.m_next_ptr), m_begin_head(i_source.m_begin_head),
+                      m_begin_pin(i_source.m_begin_pin)
                 {
-                    i_source.m_control  = nullptr;
-                    i_source.m_next_ptr = 0;
+                    i_source.m_control   = nullptr;
+                    i_source.m_next_ptr  = 0;
+                    i_source.m_begin_pin = nullptr;
                 }
 
                 Consume & operator=(Consume && i_source) noexcept
@@ -130,6 +143,7 @@ namespace density
 
                 ~Consume()
                 {
+                    end_iteration();
                     if (m_control != nullptr)
                     {
                         m_queue->ALLOCATOR_TYPE::unpin_page(m_control);
@@ -143,11 +157,28 @@ namespace density
                     swap(m_control, i_other.m_control);
                     swap(m_next_ptr, i_other.m_next_ptr);
                     swap(m_begin_head, i_other.m_begin_head);
+                    swap(m_begin_pin, i_other.m_begin_pin);
                 }
 
+                /** Unpins the page of m_begin_head, if the iteration has left it */
+                void end_iteration() noexcept
+                {
+                    if (m_begin_pin != nullptr)
+                    {
+                        m_queue->ALLOCATOR_TYPE::unpin_page(m_begin_pin);
+                        m_begin_pin = nullptr;
+                    }
+                }
+
+                /** Moves to the first block of the queue.
+                    @return whether the page that was pinned by m_control before the call has remained pinned */
                 bool begin_iteration(LFQueue_Head * i_queue) noexcept
                 {
+                    bool same_pin = true;
+
                     DENSITY_ASSUME_ALIGNED(m_control, Base::s_alloc_granularity);
+
+                    end_iteration();
 
                     ControlBlock * head = i_queue->m_head.load();
                     DENSITY_ASSUME_ALIGNED(head, Base::s_alloc_granularity);
@@ -158,7 +189,7 @@ namespace density
                         if (head == nullptr)
                         {
                             m_next_ptr = 0;
-                            return true;
+                            return same_pin;
                         }
                     }
 
@@ -176,6 +207,7 @@ namespace density
                             }
 
                             m_control = head;
+                            same_pin  = false;
 
                             head = i_queue->m_head.load();
                             DENSITY_ASSUME_ALIGNED(head, Base::s_alloc_granularity);
@@ -184,7 +216,7 @@ namespace density
                         m_queue      = i_queue;
                         m_control    = static_cast<ControlBlock *>(head);
                         m_begin_head = head;
-                        m_next_ptr   = raw_atomic_load(&m_control->m_next, mem_relaxed);
+                        m_next_ptr   = raw_atomic_load(&m_control->m_next, s_iteration_order);
                         if (m_next_ptr == 0)
                         {
                             /* A zero may be the genuine end of the queue, or the effect of
@@ -205,7 +237,7 @@ namespace density
                         }
                         DENSITY_ASSERT_INTERNAL(
                           empty() || m_next_ptr >= ALLOCATOR_TYPE::page_alignment);
-                        return true;
+                        return same_pin;
                     }
                 }
 
@@ -226,13 +258,18 @@ namespace density
                           (m_next_ptr & (LfQueue_Busy | LfQueue_Dead | LfQueue_InvalidNextPage)) ==
                           0)
                         {
+                            end_iteration();
                             return false;
                         }
                         move_next();
                     }
+                    end_iteration();
                     return true;
                 }
 
+                /** Moves to the next block.
+                    @return true if the iteration has moved to the next block, false if it has been restarted
+                        from the first block, because the current one has been consumed by another thread */
                 bool move_next() noexcept
                 {
                     DENSITY_ASSERT_INTERNAL(!empty(), m_next_ptr);
@@ -245,22 +282,37 @@ namespace density
                         DENSITY_ASSUME(next != nullptr);
                         m_queue->ALLOCATOR_TYPE::pin_page(next);
 
-                        auto const potentially_different_next_ptr =
-                          raw_atomic_load(&m_control->m_next, mem_relaxed);
+                        /* The next page may have been consumed, deallocated and recycled (even by another queue)
+                            before we pinned it. This is not possible if, after the pin, m_head is still in one of
+                            these pages:
+                            - the current one or the one in which the iteration began: they are pinned, so they
+                                have not been recycled, and m_head has still to pass through the next page.
+                            - the next one: it is now in the queue, and it can't be recycled until we unpin it.
+                            Checking that the current control block has not been zeroed is not enough: the consumer
+                            that moves m_head to the next page zeroes the control block only after, and in the
+                            meanwhile the other consumers may retire the next page. */
+                        auto const head = m_queue->m_head.load();
+                        bool const is_next_alive =
+                          Base::same_page(head, m_control) || Base::same_page(head, next) ||
+                          (m_begin_pin != nullptr && Base::same_page(head, m_begin_pin));
 
-                        m_queue->ALLOCATOR_TYPE::unpin_page(m_control);
+                        /* The page in which the iteration began remains pinned until the end of the
+                            iteration (see m_begin_pin). */
+                        if (m_begin_pin == nullptr && Base::same_page(m_control, m_begin_head))
+                            m_begin_pin = m_control;
+                        else
+                            m_queue->ALLOCATOR_TYPE::unpin_page(m_control);
 
-                        if (potentially_different_next_ptr == 0)
+                        if (!is_next_alive)
                         {
-                            /* the control block has been zeroed in the meanwhile, we have to restart */
                             m_control = next;
                             begin_iteration(m_queue);
-                            return true;
+                            return false;
                         }
                     }
 
                     m_control  = next;
-                    m_next_ptr = raw_atomic_load(&m_control->m_next, mem_relaxed);
+                    m_next_ptr = raw_atomic_load(&m_control->m_next, s_iteration_order);
                     if (m_next_ptr == 0 && m_queue->m_head.load() != m_begin_head)
                     {
                         /* This block may have been consumed and zeroed by other consumers
@@ -273,35 +325,156 @@ namespace density
                             end of the queue (this also guarantees termination: we restart
                             only if m_head has actually moved). */
                         begin_iteration(m_queue);
-                        return true;
+                        return false;
                     }
                     DENSITY_ASSERT_INTERNAL(
                       empty() || m_next_ptr >= ALLOCATOR_TYPE::page_alignment);
                     return true;
                 }
 
+                /** Elements skipped by start_consume_impl. The blocks can be accessed only while their pages are
+                    pinned. The page in which the iteration began and the page of m_control are always pinned. For the
+                    other pages the last block of the page in the array has a dedicated pin. */
+                struct SkippedPuts : LfQueue_SkippedPuts
+                {
+                    uint64_t m_pins = 0; /**< bit mask of the blocks that have a pin */
+                    static_assert(LfQueue_SkippedPuts::s_capacity <= 64, "");
+                };
+
+                /** Keeps only the first i_count skipped elements */
+                void truncate_skipped_puts(SkippedPuts & i_skipped, uint32_t i_count) noexcept
+                {
+                    DENSITY_ASSERT_INTERNAL(i_count < LfQueue_SkippedPuts::s_capacity);
+                    for (uint32_t i = i_count; (i_skipped.m_pins >> i_count) != 0 && i < i_skipped.m_count;
+                         i++)
+                    {
+                        if (i_skipped.m_pins & (uint64_t(1) << i))
+                        {
+                            m_queue->ALLOCATOR_TYPE::unpin_page(i_skipped.m_blocks[i]);
+                            i_skipped.m_pins &= ~(uint64_t(1) << i);
+                        }
+                    }
+                    i_skipped.truncate(i_count);
+                }
+
+                /** Must be called before moving from m_control to the next block. If the next block is in another
+                    page, and the current page contains skipped elements, keeps it pinned. */
+                void keep_skipped_puts_pinned(SkippedPuts & i_skipped) noexcept
+                {
+                    auto const next = reinterpret_cast<ControlBlock *>(m_next_ptr & ~LfQueue_AllFlags);
+                    if (
+                      !Base::same_page(m_control, next) && !Base::same_page(m_control, m_begin_head) &&
+                      Base::same_page(m_control, i_skipped.m_blocks[i_skipped.m_count - 1]))
+                    {
+                        m_queue->ALLOCATOR_TYPE::pin_page(m_control);
+                        i_skipped.m_pins |= uint64_t(1) << (i_skipped.m_count - 1);
+                    }
+                }
+
+                /** m_control is consumable, but some elements before it were being produced when the iteration has
+                    skipped them. This function reads them again: if any of them has been committed in the
+                    meanwhile, m_control and m_next_ptr move back to it, and the elements before it are read once
+                    more. On exit all the elements in i_skipped have been read, and found not consumable, after
+                    m_control has been found consumable. */
+                DENSITY_NO_INLINE void recheck_skipped_puts(SkippedPuts & i_skipped) noexcept
+                {
+                    for (uint32_t i = 0; i < i_skipped.m_count;)
+                    {
+                        auto const block    = i_skipped.m_blocks[i];
+                        auto const next_ptr = raw_atomic_load(&block->m_next, s_iteration_order);
+                        if (
+                          next_ptr > LfQueue_AllFlags &&
+                          (next_ptr & (LfQueue_Busy | LfQueue_Dead | LfQueue_InvalidNextPage)) == 0)
+                        {
+                            if (!Base::same_page(m_control, block))
+                            {
+                                m_queue->ALLOCATOR_TYPE::pin_page(block);
+                                m_queue->ALLOCATOR_TYPE::unpin_page(m_control);
+                            }
+                            m_control  = block;
+                            m_next_ptr = next_ptr;
+                            truncate_skipped_puts(i_skipped, i);
+                            i = 0;
+                        }
+                        else
+                        {
+                            i++;
+                        }
+                    }
+                }
+
                 /** Tries to start a consume operation. The Consume must be initially empty.
                     If there are no consumable elements, the Consume remains empty (m_next_ptr <= LfQueue_AllFlags).
                     Otherwise m_next_ptr is the value to set on the ControlBox to commit the consume
-                    (it has the LfQueue_Dead flag). */
+                    (it has the LfQueue_Dead flag).
+
+                    If s_ordered_consume is true, the elements are consumed in order. The iteration skips the
+                    elements that are still being produced, but any of them may be committed after we have
+                    skipped it, and before the consumable element we find is committed. So we remember the elements
+                    we have skipped, and we read them again when we find a consumable element (see
+                    recheck_skipped_puts). If they are too many we iterate again from the beginning, and we consume
+                    the element if it is again the first consumable one. The elements that other threads are
+                    consuming don't need to be read again, and there is nothing to check when the iteration gets to
+                    the end of the queue. */
                 void start_consume_impl(LFQueue_Head * i_queue) noexcept
                 {
                     DENSITY_ASSERT_INTERNAL(empty());
 
+                    // elements still being produced skipped by the current iteration
+                    SkippedPuts skipped;
+
+                    /* Used only if skipped overflows: first consumable element found by the previous iteration. It
+                        is comparable with m_control only while its page is pinned, otherwise the page may have been
+                        recycled. If candidate_pin is not null, the page has a dedicated pin. Otherwise it is the page
+                        in which the current iteration began, which is pinned until the end of the iteration. */
+                    ControlBlock * candidate     = nullptr;
+                    ControlBlock * candidate_pin = nullptr;
+
                     begin_iteration(i_queue);
                     while (!empty())
                     {
+                        bool same_iteration = true;
                         if (
                           (m_next_ptr & (LfQueue_Busy | LfQueue_Dead | LfQueue_InvalidNextPage)) ==
                           0)
                         {
-                            /* We try to set the flag LfQueue_Busy on it */
+                            if (
+                              ConstConditional(Base::s_ordered_consume) && !skipped.empty() &&
+                              m_control != candidate)
+                            {
+                                if (!skipped.m_overflow)
+                                {
+                                    recheck_skipped_puts(skipped);
+                                }
+                                else
+                                {
+                                    if (candidate_pin != nullptr)
+                                    {
+                                        i_queue->ALLOCATOR_TYPE::unpin_page(candidate_pin);
+                                        candidate_pin = nullptr;
+                                    }
+
+                                    candidate = m_control;
+                                    if (!Base::same_page(candidate, i_queue->m_head.load()))
+                                    {
+                                        i_queue->ALLOCATOR_TYPE::pin_page(candidate);
+                                        candidate_pin = candidate;
+                                    }
+
+                                    truncate_skipped_puts(skipped, 0);
+                                    if (!begin_iteration(i_queue) && candidate_pin == nullptr)
+                                        candidate = nullptr;
+                                    continue;
+                                }
+                            }
+
+                            /* We try to set the flags LfQueue_Consuming on it */
                             if (raw_atomic_compare_exchange_strong(
                                   &m_control->m_next,
                                   &m_next_ptr,
-                                  m_next_ptr | LfQueue_Busy,
+                                  m_next_ptr | LfQueue_Consuming,
                                   mem_acquire,
-                                  mem_relaxed))
+                                  s_iteration_order))
                             {
                                 m_next_ptr |= LfQueue_Dead;
                                 break;
@@ -311,7 +484,7 @@ namespace density
                                 if (empty())
                                 {
                                     begin_iteration(i_queue);
-                                    continue;
+                                    same_iteration = false;
                                 }
                             }
                         }
@@ -319,7 +492,35 @@ namespace density
                         {
                             advance_head();
                         }
-                        move_next();
+                        else if (
+                          ConstConditional(Base::s_ordered_consume) &&
+                          (m_next_ptr & LfQueue_Consuming) == LfQueue_Busy)
+                        {
+                            skipped.push(m_control);
+                        }
+
+                        if (same_iteration)
+                        {
+                            if (ConstConditional(Base::s_ordered_consume) && !skipped.empty())
+                                keep_skipped_puts_pinned(skipped);
+                            same_iteration = move_next();
+                        }
+
+                        if (ConstConditional(Base::s_ordered_consume) && !same_iteration)
+                        {
+                            truncate_skipped_puts(skipped, 0);
+                            if (candidate_pin == nullptr)
+                                candidate = nullptr;
+                        }
+                    }
+                    end_iteration();
+
+                    if (ConstConditional(Base::s_ordered_consume))
+                    {
+                        if (!skipped.empty())
+                            truncate_skipped_puts(skipped, 0);
+                        if (candidate_pin != nullptr)
+                            i_queue->ALLOCATOR_TYPE::unpin_page(candidate_pin);
                     }
                 }
 
@@ -332,7 +533,7 @@ namespace density
                       LfQueue_Dead);
                     DENSITY_ASSERT_INTERNAL(
                       raw_atomic_load(&m_control->m_next, mem_relaxed) ==
-                      m_next_ptr - LfQueue_Dead + LfQueue_Busy);
+                      m_next_ptr - LfQueue_Dead + LfQueue_Consuming);
                     DENSITY_ASSERT_INTERNAL(m_queue->ALLOCATOR_TYPE::get_pin_count(m_control) > 0);
                 }
 #endif
@@ -344,7 +545,7 @@ namespace density
                     consume_dbg_checks();
 #endif
 
-                    // remove LfQueue_Busy and add LfQueue_Dead
+                    // remove LfQueue_Consuming and add LfQueue_Dead
                     raw_atomic_store(&m_control->m_next, m_next_ptr, mem_release);
 
                     clean_dead_elements();
@@ -358,7 +559,7 @@ namespace density
                     consume_dbg_checks();
 #endif
 
-                    // remove LfQueue_Busy and add LfQueue_Dead
+                    // remove LfQueue_Consuming, so that the element is consumable again
                     raw_atomic_store(&m_control->m_next, m_next_ptr - LfQueue_Dead, mem_release);
                     m_next_ptr = 0;
                 }
@@ -370,6 +571,7 @@ namespace density
                         advance_head();
                         move_next();
                     }
+                    end_iteration();
                 }
 
                 /** If m_head equals to m_control advance it to the next block, zeroing the memory.
@@ -417,13 +619,13 @@ namespace density
                         }
                         else
                         {
-                            /** the member m_next is zeroed even if s_deallocate_zeroed_pages is false, and before
-                                deallocating the page, to allow a safe-pinning to the other consumers.
-                                That is, if a consumers pins a page that is pointed by a m_next, and if after the pin
-                                the m_next is still not zeroed, it can be sure that the allocator will not reuse the
-                                page, even if it gets deallocated. If the consumer does not read again the member m_next
-                                after pinning, it can't be sure that the page is recycled between the read of m_next and 
-                                the pin. */
+                            /* The member m_next is zeroed even if s_deallocate_zeroed_pages is false, and before
+                                deallocating the page, so that a producer that is late in the page switch, and that
+                                has pinned this page, does not find a pointer to a page that may have been recycled.
+                                The consumers instead rely on m_head (see move_next).
+                                After the zeroing the producers can't reach the next page from this one. */
+                            m_queue->Base::complete_page_switch(m_control, next);
+
                             raw_atomic_store(&m_control->m_next, uintptr_t(0), mem_release);
 
                             if (Base::s_deallocate_zeroed_pages)

@@ -34,8 +34,44 @@ namespace density
             LfQueue_External =
               4, /**< set on LfQueueControl::m_next in case of external allocation */
             LfQueue_InvalidNextPage = 8, /**< initial value for the pointer to the next page */
+            LfQueue_Consuming =
+              LfQueue_Busy |
+              LfQueue_InvalidNextPage, /**< set on LfQueueControl::m_next when a thread is consuming an element.
+                Unlike an element with only LfQueue_Busy, that is still being produced, this element can't become
+                consumable, unless the consume is canceled. */
             LfQueue_AllFlags =
               LfQueue_Busy | LfQueue_Dead | LfQueue_External | LfQueue_InvalidNextPage
+        };
+
+        /** \internal Elements still being produced that a consumer has skipped during an iteration. The capacity is
+            limited: if there are too many elements m_overflow is set, and the last ones are not in the array. */
+        struct LfQueue_SkippedPuts
+        {
+            constexpr static uint32_t s_capacity = 64;
+
+            LfQueueControl * m_blocks[s_capacity]; /**< only the first m_count elements are initialized */
+            uint32_t         m_count;
+            bool             m_overflow;
+
+            LfQueue_SkippedPuts() noexcept : m_count(0), m_overflow(false) {}
+
+            bool empty() const noexcept { return m_count == 0; }
+
+            void push(LfQueueControl * i_block) noexcept
+            {
+                if (m_count < s_capacity)
+                    m_blocks[m_count++] = i_block;
+                else
+                    m_overflow = true;
+            }
+
+            /** Keeps only the first i_count elements */
+            void truncate(uint32_t i_count) noexcept
+            {
+                DENSITY_ASSERT_INTERNAL(i_count <= m_count);
+                m_count    = i_count;
+                m_overflow = false;
+            }
         };
 
         /** \internal The implementation of the queue uses this enum instead of
@@ -350,6 +386,14 @@ namespace density
                         SIZE,
                         ALIGNMENT>();
                 }
+            }
+
+            /** Called by the consume layer when the head leaves a page, before the end control block of
+                the page is zeroed. The tails in which a page switch can be observed half-done by other
+                producers hide this function. */
+            void complete_page_switch(
+              ControlBlock * /*i_end_control*/, ControlBlock * /*i_next_page*/) noexcept
+            {
             }
 
             /** Used by the put layers when the block can't be allocated in a page. */

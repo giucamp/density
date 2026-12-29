@@ -28,10 +28,16 @@ namespace density
         @tparam PROD_CARDINALITY specifies whether multiple threads can do put transactions concurrently. Must be a member of density::concurrency_cardinality.
         @tparam CONSUMER_CARDINALITY specifies whether multiple threads can do consume operations concurrently. Must be a member of density::concurrency_cardinality.
         @tparam CONSISTENCY_MODEL Specifies whether the queue is linearizable. Must be a member of density::consistency_model.
-            Implementation note: Currently this parameter affects only put operations, and only in case of multiple producers:
-            in case of relaxed consistency model, for a small amount of time, during the first phase of a put transaction, the
-            queue is truncated, so any thread can successfully put further elements, but those elements are not observable to any
-            thread, even the one who did the put.
+            - With consistency_sequential the elements are consumed in the order in which they have been put. An element still being
+                produced does not block the consumers, that can consume the following ones. The only exception is an element whose
+                consume is canceled: the consume operations that are starting in the meanwhile on other threads may skip it.
+            - With consistency_relaxed a consumer may get an element before another one put earlier, even by the same thread. The put and
+                consume operations may be faster.
+
+            Implementation note: with consistency_sequential a consumer that has skipped an element still being produced, before consuming
+            the next one, checks again the elements it has skipped. Furthermore, in case of multiple producers and relaxed consistency
+            model, for a small amount of time, during the first phase of a put transaction, the queue is truncated, so any thread can
+            successfully put further elements, but those elements are not observable to any thread, even the one who did the put.
 
         If ERASURE == function_manual_clear, lf_function_queue is not able to destroy the callable objects without invoking them.
             This produces a performance benefit, but:

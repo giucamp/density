@@ -102,6 +102,9 @@
     <ClCompile Include="..\tests\aligned_allocation_tests.cpp">
       <Filter>tests</Filter>
     </ClCompile>
+    <ClCompile Include="..\tests\lf_heter_queue_regression_tests.cpp">
+      <Filter>tests</Filter>
+    </ClCompile>
     <ClCompile Include="..\examples\runtime_type_examples.cpp">
       <Filter>examples</Filter>
     </ClCompile>

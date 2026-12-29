@@ -63,6 +63,7 @@ namespace density_tests
 
     void lf_heter_queue_samples(std::ostream & i_ostream);
     void lf_heterogeneous_queue_basic_tests(std::ostream & i_ostream);
+    void lf_heter_queue_regression_tests(std::ostream & i_ostream);
 
     void spinlocking_heterogeneous_queue_samples(std::ostream & i_ostream);
     void spinlocking_heterogeneous_queue_basic_tests(std::ostream & i_ostream);
@@ -239,6 +240,7 @@ void do_tests(const TestSettings & i_settings, std::ostream & i_ostream, uint32_
     {
         lf_heter_queue_samples(i_ostream);
         lf_heterogeneous_queue_basic_tests(i_ostream);
+        lf_heter_queue_regression_tests(i_ostream);
     }
 
     if (i_settings.should_run("sp_queue"))

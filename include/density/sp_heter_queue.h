@@ -63,6 +63,8 @@ namespace density
         This class is very similar to lf_heter_queue, with the difference in multiple-producers mode it uses
         a spin-locking mutex to synchronize the write to the tail pointer. 
         
+        The elements are consumed in the order in which they have been put, like in a lf_heter_queue with consistency_sequential.
+
         Implementation note: In single-producer mode this class template is equivalent to lf_heter_queue, 
             and the busy-wait function is not used.
 
@@ -1100,6 +1102,9 @@ namespace density
 
                 \pre The behavior is undefined if either:
                     - this object is empty
+
+                The element is consumable again, in its original position. Anyway the consume operations that are starting in the
+                meanwhile on other threads may skip it, and consume the next elements before it.
 
                 <b>Complexity</b>: Constant.
                 \n <b>Effects on iterators</b>: no iterator is invalidated
@@ -2683,6 +2688,9 @@ namespace density
 
                 \pre The behavior is undefined if either:
                     - this object is empty
+
+                The element is consumable again, in its original position. Anyway the consume operations that are starting in the
+                meanwhile on other threads may skip it, and consume the next elements before it.
 
                 <b>Complexity</b>: Constant.
                 \n <b>Effects on iterators</b>: no iterator is invalidated
