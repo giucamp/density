@@ -5,11 +5,87 @@
 //          http://www.boost.org/LICENSE_1_0.txt)
 
 #pragma once
+#include <chrono>
+#include <condition_variable>
 #include <density/heter_queue.h>
 #include <mutex>
 
 namespace density
 {
+    namespace detail
+    {
+        /** Mutex with a condition variable, used by conc_heter_queue. All the functions but lock require the mutex to be
+            already locked by the calling thread. */
+        class WaitableMutex
+        {
+          public:
+            void lock() { m_mutex.lock(); }
+
+            void unlock() noexcept { m_mutex.unlock(); }
+
+            /** Wakes a waiting thread, if any. Must be called every time that an element becomes available, that is when a put
+                is committed and when a consume is canceled. The mutex must be still locked, because once it is unlocked
+                another thread may consume the element and destroy the queue. */
+            void notify_one() noexcept
+            {
+                if (m_waiting_count != 0)
+                    m_condition.notify_one();
+            }
+
+            /** Invokes i_predicate until it returns true. Before every other try waits for a notification. */
+            template <typename PREDICATE> void wait(PREDICATE i_predicate) noexcept
+            {
+                std::unique_lock<std::mutex> lock(m_mutex, std::adopt_lock);
+                m_waiting_count++;
+                m_condition.wait(lock, i_predicate);
+                m_waiting_count--;
+                lock.release();
+            }
+
+            /** Like wait, but gives up at the specified time. Returns the last result of i_predicate. */
+            template <typename CLOCK, typename DURATION, typename PREDICATE>
+            bool wait_until(
+              const std::chrono::time_point<CLOCK, DURATION> & i_deadline,
+              PREDICATE                                        i_predicate) noexcept
+            {
+                std::unique_lock<std::mutex> lock(m_mutex, std::adopt_lock);
+                m_waiting_count++;
+                bool const result = m_condition.wait_until(lock, i_deadline, i_predicate);
+                m_waiting_count--;
+                lock.release();
+                return result;
+            }
+
+            /** Like wait, but gives up after the specified duration. Returns the last result of i_predicate. */
+            template <typename REP, typename PERIOD, typename PREDICATE>
+            bool wait_for(
+              const std::chrono::duration<REP, PERIOD> & i_timeout, PREDICATE i_predicate) noexcept
+            {
+                using Clock          = std::chrono::steady_clock;
+                double const seconds = std::chrono::duration<double>(i_timeout).count();
+                if (seconds <= 0)
+                    return i_predicate();
+
+                /* The sum of the current time and a very long timeout, like std::chrono::hours::max(), would overflow. Ten
+                    years are the same as forever. */
+                if (seconds > 10. * 365 * 24 * 60 * 60)
+                {
+                    wait(i_predicate);
+                    return true;
+                }
+
+                // duration_cast rounds towards zero: with an additional tick the wait is never shorter than the timeout
+                auto const timeout = std::chrono::duration_cast<Clock::duration>(i_timeout);
+                return wait_until(Clock::now() + timeout + Clock::duration(1), i_predicate);
+            }
+
+          private:
+            std::mutex              m_mutex;
+            size_t                  m_waiting_count = 0;
+            std::condition_variable m_condition; // the last, because it is used only by the waiting threads
+        };
+    } // namespace detail
+
     /** Class template implementing a concurrent heterogeneous FIFO pseudo-container.
 
         conc_heter_queue is a concurrent version of heter_queue, with a mutex embedded within.
@@ -30,7 +106,26 @@ namespace density
 
         Non-reentrant operations keep the mutex locked during the whole operation (until the operation is
         canceled or committed). Reentrant operations minimize the durations of the locks: the mutex is locked once when
-        the operation starts, and another time to commit or cancel the operation. */
+        the operation starts, and another time to commit or cancel the operation.
+
+        Waiting for an element
+        --------------------------
+        try_start_consume and try_start_reentrant_consume never wait for an element: if the queue is empty they return an
+        empty consume. These functions suspend the calling thread, without using the processor, until there is an element
+        to consume:
+
+        Non-reentrant                  | Reentrant                                | Wait
+        -------------------------------|------------------------------------------|------------------------------------
+        \ref start_consume             | \ref start_reentrant_consume             | until there is an element
+        \ref try_start_consume_for     | \ref try_start_reentrant_consume_for     | at most for the specified duration
+        \ref try_start_consume_until   | \ref try_start_reentrant_consume_until   | at most until the specified time
+
+        - Every element wakes one of the waiting threads. The order in which they are woken is unspecified, and an element may
+            be consumed by a thread that was not waiting. In this case the woken thread waits again.
+        - A thread that waits without a timeout can be stopped only by an element. To terminate a group of consumers, push for
+            each of them an element of a type reserved for this purpose.
+        - The queue must not be destroyed, moved or swapped while a thread is waiting.
+        - If no thread is waiting, the additional cost of a put is a comparison. */
     template <typename RUNTIME_TYPE = runtime_type<>, typename ALLOCATOR_TYPE = default_allocator>
     class conc_heter_queue
     {
@@ -81,7 +176,7 @@ namespace density
                 This constructor does not allocate memory and never throws.
 
         \snippet conc_queue_examples.cpp conc_heter_queue default_construct example 1 */
-        constexpr conc_heter_queue() noexcept = default;
+        conc_heter_queue() noexcept = default;
 
         /** Constructor with allocator parameter. The allocator is copy-constructed.
             @param i_source_allocator source used to copy-construct the allocator.
@@ -192,7 +287,7 @@ namespace density
         \snippet conc_queue_examples.cpp conc_heter_queue empty example 1 */
         bool empty() const noexcept
         {
-            std::lock_guard<std::mutex> lock(m_mutex);
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
             return m_queue.empty();
         }
 
@@ -205,7 +300,7 @@ namespace density
         \snippet conc_queue_examples.cpp conc_heter_queue clear example 1 */
         void clear() noexcept
         {
-            std::lock_guard<std::mutex> lock(m_mutex);
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
             m_queue.clear();
         }
 
@@ -410,6 +505,7 @@ namespace density
             {
                 DENSITY_ASSERT(m_put_transaction && m_lock.owns_lock());
                 m_put_transaction.commit();
+                m_lock.mutex()->notify_one();
                 m_lock.unlock();
             }
 
@@ -509,7 +605,7 @@ namespace density
             /** \internal - private function, usable only within the library */
             put_transaction(
               PrivateType,
-              std::unique_lock<std::mutex> && i_lock,
+              std::unique_lock<detail::WaitableMutex> && i_lock,
               typename InnerQueue::template put_transaction<ELEMENT_COMPLETE_TYPE> &&
                 i_put_transaction) noexcept
                 : m_lock(std::move(i_lock)), m_put_transaction(std::move(i_put_transaction))
@@ -519,7 +615,7 @@ namespace density
             }
 
           private: // data members
-            std::unique_lock<std::mutex>                                         m_lock;
+            std::unique_lock<detail::WaitableMutex>                              m_lock;
             typename InnerQueue::template put_transaction<ELEMENT_COMPLETE_TYPE> m_put_transaction;
             template <typename OTHERTYPE> friend class put_transaction;
         };
@@ -660,6 +756,7 @@ namespace density
             {
                 DENSITY_ASSERT(!empty());
                 m_consume_operation.cancel();
+                m_lock.mutex()->notify_one(); // the element is available again
                 m_lock.unlock();
             }
 
@@ -709,8 +806,8 @@ namespace density
             /** \internal - private function, usable only within the library */
             consume_operation(
               PrivateType,
-              std::unique_lock<std::mutex> &&           i_lock,
-              typename InnerQueue::consume_operation && i_consume_operation) noexcept
+              std::unique_lock<detail::WaitableMutex> && i_lock,
+              typename InnerQueue::consume_operation &&  i_consume_operation) noexcept
                 : m_lock(std::move(i_lock)), m_consume_operation(std::move(i_consume_operation))
             {
             }
@@ -721,7 +818,7 @@ namespace density
                 if (m_lock.owns_lock())
                     cancel();
 
-                m_lock = std::unique_lock<std::mutex>(i_queue->m_mutex);
+                m_lock = std::unique_lock<detail::WaitableMutex>(i_queue->m_mutex);
 
                 bool const result = i_queue->m_queue.try_start_consume(m_consume_operation);
                 if (!result)
@@ -730,8 +827,8 @@ namespace density
             }
 
           private:
-            std::unique_lock<std::mutex>           m_lock;
-            typename InnerQueue::consume_operation m_consume_operation;
+            std::unique_lock<detail::WaitableMutex> m_lock;
+            typename InnerQueue::consume_operation  m_consume_operation;
         };
 
         /** Appends at the end of the queue an element of type <code>ELEMENT_TYPE</code>, copy-constructing or move-constructing
@@ -900,7 +997,7 @@ namespace density
         template <typename ELEMENT_TYPE, typename... CONSTRUCTION_PARAMS>
         put_transaction<ELEMENT_TYPE> start_emplace(CONSTRUCTION_PARAMS &&... i_construction_params)
         {
-            std::unique_lock<std::mutex> lock(m_mutex);
+            std::unique_lock<detail::WaitableMutex> lock(m_mutex);
             return put_transaction<ELEMENT_TYPE>(
               PrivateType(),
               std::move(lock),
@@ -928,7 +1025,7 @@ namespace density
             \snippet conc_queue_examples.cpp conc_heter_queue start_dyn_push example 1 */
         put_transaction<> start_dyn_push(const runtime_type & i_type)
         {
-            std::unique_lock<std::mutex> lock(m_mutex);
+            std::unique_lock<detail::WaitableMutex> lock(m_mutex);
             return put_transaction<>(
               PrivateType(), std::move(lock), m_queue.start_dyn_push(i_type));
         }
@@ -956,7 +1053,7 @@ namespace density
             \snippet conc_queue_examples.cpp conc_heter_queue start_dyn_push_copy example 1 */
         put_transaction<> start_dyn_push_copy(const runtime_type & i_type, const void * i_source)
         {
-            std::unique_lock<std::mutex> lock(m_mutex);
+            std::unique_lock<detail::WaitableMutex> lock(m_mutex);
             return put_transaction<>(
               PrivateType(), std::move(lock), m_queue.start_dyn_push_copy(i_type, i_source));
         }
@@ -983,7 +1080,7 @@ namespace density
             \snippet conc_queue_examples.cpp conc_heter_queue start_dyn_push_move example 1 */
         put_transaction<> start_dyn_push_move(const runtime_type & i_type, void * i_source)
         {
-            std::unique_lock<std::mutex> lock(m_mutex);
+            std::unique_lock<detail::WaitableMutex> lock(m_mutex);
             return put_transaction<>(
               PrivateType(), std::move(lock), m_queue.start_dyn_push_move(i_type, i_source));
         }
@@ -1033,7 +1130,7 @@ namespace density
             \snippet conc_queue_examples.cpp conc_heter_queue try_start_consume example 1 */
         consume_operation try_start_consume() noexcept
         {
-            std::unique_lock<std::mutex> lock(m_mutex);
+            std::unique_lock<detail::WaitableMutex> lock(m_mutex);
             auto                         consume = m_queue.try_start_consume();
             if (!consume)
                 lock.unlock();
@@ -1056,6 +1153,66 @@ namespace density
         bool try_start_consume(consume_operation & i_consume) noexcept
         {
             return i_consume.start_consume_impl(PrivateType(), this);
+        }
+
+        /** Starts a consume operation, waiting until there is an element to consume.
+            @return a non-empty consume_operation
+
+            The consume must be committed for it to have effect.
+            The mutex is unlocked during the wait, but like for any non-reentrant operation it is locked until the returned
+            consume is committed or canceled.
+
+            \pre The behavior is undefined if this thread has a pending non-reentrant operation on this queue.
+
+            \n <b>Throws</b>: nothing
+
+            \snippet conc_queue_examples.cpp conc_heter_queue start_consume example 1 */
+        consume_operation start_consume() noexcept
+        {
+            std::unique_lock<detail::WaitableMutex> lock(m_mutex);
+            typename InnerQueue::consume_operation consume;
+            m_mutex.wait([&] { return m_queue.try_start_consume(consume); });
+            return consume_operation(PrivateType(), std::move(lock), std::move(consume));
+        }
+
+        /** Tries to start a consume operation, waiting at most for the specified duration if the queue is empty.
+            @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
+            @return a consume_operation which is empty if no element was available before the timeout
+
+            See start_consume for the preconditions.
+
+            \n <b>Throws</b>: nothing
+
+            \snippet conc_queue_examples.cpp conc_heter_queue try_start_consume_for example 1 */
+        template <typename REP, typename PERIOD>
+        consume_operation
+          try_start_consume_for(const std::chrono::duration<REP, PERIOD> & i_timeout) noexcept
+        {
+            std::unique_lock<detail::WaitableMutex> lock(m_mutex);
+            typename InnerQueue::consume_operation consume;
+            if (!m_mutex.wait_for(i_timeout, [&] { return m_queue.try_start_consume(consume); }))
+                lock.unlock();
+            return consume_operation(PrivateType(), std::move(lock), std::move(consume));
+        }
+
+        /** Tries to start a consume operation, waiting at most until the specified time if the queue is empty.
+            @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
+            @return a consume_operation which is empty if no element was available before i_deadline
+
+            See start_consume for the preconditions.
+
+            \n <b>Throws</b>: nothing
+
+            \snippet conc_queue_examples.cpp conc_heter_queue try_start_consume_until example 1 */
+        template <typename CLOCK, typename DURATION>
+        consume_operation try_start_consume_until(
+          const std::chrono::time_point<CLOCK, DURATION> & i_deadline) noexcept
+        {
+            std::unique_lock<detail::WaitableMutex> lock(m_mutex);
+            typename InnerQueue::consume_operation consume;
+            if (!m_mutex.wait_until(i_deadline, [&] { return m_queue.try_start_consume(consume); }))
+                lock.unlock();
+            return consume_operation(PrivateType(), std::move(lock), std::move(consume));
         }
 
 
@@ -1184,7 +1341,7 @@ namespace density
             void * raw_allocate(size_t i_size, size_t i_alignment)
             {
                 DENSITY_ASSERT(!empty());
-                std::lock_guard<std::mutex> lock(m_queue->m_mutex);
+                std::lock_guard<detail::WaitableMutex> lock(m_queue->m_mutex);
                 return m_put_transaction.raw_allocate(i_size, i_alignment);
             }
 
@@ -1217,7 +1374,7 @@ namespace density
               raw_allocate_copy(INPUT_ITERATOR i_begin, INPUT_ITERATOR i_end)
             {
                 DENSITY_ASSERT(!empty());
-                std::lock_guard<std::mutex> lock(m_queue->m_mutex);
+                std::lock_guard<detail::WaitableMutex> lock(m_queue->m_mutex);
                 return m_put_transaction.raw_allocate_copy(i_begin, i_end);
             }
 
@@ -1249,7 +1406,7 @@ namespace density
                 std::begin(i_source_range), std::end(i_source_range)))
             {
                 DENSITY_ASSERT(!empty());
-                std::lock_guard<std::mutex> lock(m_queue->m_mutex);
+                std::lock_guard<detail::WaitableMutex> lock(m_queue->m_mutex);
                 return m_put_transaction.raw_allocate_copy(
                   std::begin(i_source_range), std::end(i_source_range));
             }
@@ -1265,8 +1422,9 @@ namespace density
             void commit() noexcept
             {
                 DENSITY_ASSERT(!empty());
-                std::lock_guard<std::mutex> lock(m_queue->m_mutex);
+                std::lock_guard<detail::WaitableMutex> lock(m_queue->m_mutex);
                 m_put_transaction.commit();
+                m_queue->m_mutex.notify_one();
                 m_queue = nullptr;
             }
 
@@ -1284,7 +1442,7 @@ namespace density
             void cancel() noexcept
             {
                 DENSITY_ASSERT(!empty());
-                std::lock_guard<std::mutex> lock(m_queue->m_mutex);
+                std::lock_guard<detail::WaitableMutex> lock(m_queue->m_mutex);
                 m_put_transaction.cancel();
                 m_queue = nullptr;
             }
@@ -1431,9 +1589,9 @@ namespace density
                 if (this != &i_source)
                 {
                     // the assignment of m_consume_operation ends the previous operation, if any
-                    std::unique_lock<std::mutex> lock;
+                    std::unique_lock<detail::WaitableMutex> lock;
                     if (!empty())
-                        lock = std::unique_lock<std::mutex>(m_queue->m_mutex);
+                        lock = std::unique_lock<detail::WaitableMutex>(m_queue->m_mutex);
 
                     m_consume_operation = std::move(i_source.m_consume_operation);
                     m_queue             = i_source.m_queue;
@@ -1489,7 +1647,7 @@ namespace density
             void commit() noexcept
             {
                 DENSITY_ASSERT(!empty());
-                std::lock_guard<std::mutex> lock(m_queue->m_mutex);
+                std::lock_guard<detail::WaitableMutex> lock(m_queue->m_mutex);
                 m_consume_operation.commit();
             }
 
@@ -1513,7 +1671,7 @@ namespace density
             void commit_nodestroy() noexcept
             {
                 DENSITY_ASSERT(!empty());
-                std::lock_guard<std::mutex> lock(m_queue->m_mutex);
+                std::lock_guard<detail::WaitableMutex> lock(m_queue->m_mutex);
                 m_consume_operation.commit_nodestroy();
             }
 
@@ -1530,8 +1688,9 @@ namespace density
             void cancel() noexcept
             {
                 DENSITY_ASSERT(!empty());
-                std::lock_guard<std::mutex> lock(m_queue->m_mutex);
+                std::lock_guard<detail::WaitableMutex> lock(m_queue->m_mutex);
                 m_consume_operation.cancel();
+                m_queue->m_mutex.notify_one(); // the element is available again
             }
 
             /** Returns the type of the element being consumed.
@@ -1597,8 +1756,9 @@ namespace density
                     cancel();
 
                 /* If this object is still not empty try_start_reentrant_consume cancels the operation, so the mutex must
-                    be locked in any case. */
-                std::lock_guard<std::mutex> lock(i_queue->m_mutex);
+                    be locked in any case. No thread has to be notified for the canceled element: this consume can't fail,
+                    so the number of available elements does not increase. */
+                std::lock_guard<detail::WaitableMutex> lock(i_queue->m_mutex);
                 m_queue = i_queue;
                 return m_queue->m_queue.try_start_reentrant_consume(m_consume_operation);
             }
@@ -1683,7 +1843,7 @@ namespace density
         reentrant_put_transaction<ELEMENT_TYPE>
           start_reentrant_emplace(CONSTRUCTION_PARAMS &&... i_construction_params)
         {
-            std::lock_guard<std::mutex> lock(m_mutex);
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
             auto put_transaction = m_queue.template start_reentrant_emplace<ELEMENT_TYPE>(
               std::forward<CONSTRUCTION_PARAMS>(i_construction_params)...);
             return reentrant_put_transaction<ELEMENT_TYPE>(
@@ -1697,7 +1857,7 @@ namespace density
             \snippet conc_queue_examples.cpp conc_heter_queue start_reentrant_dyn_push example 1 */
         reentrant_put_transaction<> start_reentrant_dyn_push(const runtime_type & i_type)
         {
-            std::lock_guard<std::mutex> lock(m_mutex);
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
             auto                        put_transaction = m_queue.start_reentrant_dyn_push(i_type);
             return reentrant_put_transaction<>(PrivateType(), this, std::move(put_transaction));
         }
@@ -1711,7 +1871,7 @@ namespace density
         reentrant_put_transaction<>
           start_reentrant_dyn_push_copy(const runtime_type & i_type, const void * i_source)
         {
-            std::lock_guard<std::mutex> lock(m_mutex);
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
             auto put_transaction = m_queue.start_reentrant_dyn_push_copy(i_type, i_source);
             return reentrant_put_transaction<>(PrivateType(), this, std::move(put_transaction));
         }
@@ -1724,7 +1884,7 @@ namespace density
         reentrant_put_transaction<>
           start_reentrant_dyn_push_move(const runtime_type & i_type, void * i_source)
         {
-            std::lock_guard<std::mutex> lock(m_mutex);
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
             auto put_transaction = m_queue.start_reentrant_dyn_push_move(i_type, i_source);
             return reentrant_put_transaction<>(PrivateType(), this, std::move(put_transaction));
         }
@@ -1778,7 +1938,7 @@ namespace density
             \snippet conc_queue_examples.cpp conc_heter_queue try_start_reentrant_consume example 1 */
         reentrant_consume_operation try_start_reentrant_consume() noexcept
         {
-            std::lock_guard<std::mutex> lock(m_mutex);
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
             return reentrant_consume_operation(
               PrivateType(), this, m_queue.try_start_reentrant_consume());
         }
@@ -1803,9 +1963,68 @@ namespace density
             return i_consume.start_consume_impl(PrivateType(), this);
         }
 
+        /** Starts a reentrant consume operation, waiting until there is an element to consume.
+            @return a non-empty reentrant_consume_operation
+
+            The consume must be committed for it to have effect.
+            The mutex is locked only when the operation starts and when it is committed or canceled, so in the meanwhile the
+            other threads can use the queue.
+
+            \pre The behavior is undefined if this thread has a pending non-reentrant operation on this queue. If this thread holds the only uncommitted put of the queue, the wait never ends.
+
+            \n <b>Throws</b>: nothing
+
+            \snippet conc_queue_examples.cpp conc_heter_queue start_reentrant_consume example 1 */
+        reentrant_consume_operation start_reentrant_consume() noexcept
+        {
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
+            typename InnerQueue::reentrant_consume_operation consume;
+            m_mutex.wait([&] { return m_queue.try_start_reentrant_consume(consume); });
+            return reentrant_consume_operation(PrivateType(), this, std::move(consume));
+        }
+
+        /** Tries to start a reentrant consume operation, waiting at most for the specified duration if the queue is empty.
+            @param i_timeout maximum duration of the wait. If it is zero or negative this function does not wait.
+            @return a reentrant_consume_operation which is empty if no element was available before the timeout
+
+            See start_reentrant_consume for the preconditions.
+
+            \n <b>Throws</b>: nothing
+
+            \snippet conc_queue_examples.cpp conc_heter_queue try_start_reentrant_consume_for example 1 */
+        template <typename REP, typename PERIOD>
+        reentrant_consume_operation
+          try_start_reentrant_consume_for(const std::chrono::duration<REP, PERIOD> & i_timeout) noexcept
+        {
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
+            typename InnerQueue::reentrant_consume_operation consume;
+            m_mutex.wait_for(i_timeout, [&] { return m_queue.try_start_reentrant_consume(consume); });
+            return reentrant_consume_operation(PrivateType(), this, std::move(consume));
+        }
+
+        /** Tries to start a reentrant consume operation, waiting at most until the specified time if the queue is empty.
+            @param i_deadline time after which this function stops waiting. If it is in the past this function does not wait.
+            @return a reentrant_consume_operation which is empty if no element was available before i_deadline
+
+            See start_reentrant_consume for the preconditions.
+
+            \n <b>Throws</b>: nothing
+
+            \snippet conc_queue_examples.cpp conc_heter_queue try_start_reentrant_consume_until example 1 */
+        template <typename CLOCK, typename DURATION>
+        reentrant_consume_operation try_start_reentrant_consume_until(
+          const std::chrono::time_point<CLOCK, DURATION> & i_deadline) noexcept
+        {
+            std::lock_guard<detail::WaitableMutex> lock(m_mutex);
+            typename InnerQueue::reentrant_consume_operation consume;
+            m_mutex.wait_until(i_deadline, [&] { return m_queue.try_start_reentrant_consume(consume); });
+            return reentrant_consume_operation(PrivateType(), this, std::move(consume));
+        }
+
       private:
-        mutable std::mutex m_mutex;
-        InnerQueue         m_queue;
+        // in this order the members used by every operation are contiguous
+        InnerQueue                    m_queue;
+        mutable detail::WaitableMutex m_mutex;
     };
 
 

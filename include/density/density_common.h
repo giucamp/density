@@ -644,6 +644,10 @@ locking         |[conc_function_queue](\ref density::conc_function_queue) |[conc
 lock-free       |[lf_function_queue](\ref density::lf_function_queue) |[lf_heter_queue](\ref density::lf_heter_queue)|single or multiple|single or multiple
 spin-locking    |[sp_function_queue](\ref density::sp_function_queue) |[sp_heter_queue](\ref density::sp_heter_queue)|single or multiple|single or multiple
 
+The consume functions whose name begins with `try_` don't wait for an element: if the queue is empty they fail. With the locking queues a thread can
+also wait until there is an element to consume, or until a timeout expires: see conc_function_queue::consume, conc_heter_queue::start_consume, and the
+functions with the suffixes `_for` and `_until`.
+
 Elements are stored linearly in memory pages, achieving a great memory locality. 
 Furthermore allocating an element most times means just adding the size to allocate to a pointer.
 

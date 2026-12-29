@@ -334,6 +334,7 @@
     <ClCompile Include="..\tests\type_fetaures_tests.cpp" />
     <ClCompile Include="..\tests\aligned_allocation_tests.cpp" />
     <ClCompile Include="..\tests\conc_heter_queue_regression_tests.cpp" />
+    <ClCompile Include="..\tests\conc_queue_wait_tests.cpp" />
     <ClCompile Include="..\tests\lf_heter_queue_regression_tests.cpp" />
     <ClCompile Include="..\tests\raw_atomic_tests.cpp" />
     <ClCompile Include="..\tests\user_data_stack.cpp" />

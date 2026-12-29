@@ -43,6 +43,24 @@ Other results that change a lot from an execution to another are, with one produ
 ones (0.31 - 0.82, and 0.80 - 1.15 with `consistency_relaxed`). In the other results of the table the difference between the
 best and the worst execution is 13% or less.
 
+### Cost of the support for waiting
+
+These results were measured before `conc_heter_queue` could wait for an element (`start_consume` and the similar
+functions). When no thread waits, the difference is small. These are the medians of 13 alternate executions of the two
+versions (180 ms each, compiled with `-O3`), in millions of elements per second:
+
+| Test | Non-reentrant, before | after | Reentrant, before | after |
+|---|---|---|---|---|
+| 1 thread, `pairs` | 29.6 | 29.0 | 22.7 | 22.4 |
+| 1 thread, `batch` | 30.6 | 30.1 | 23.4 | 23.2 |
+| 8 threads, `pairs` | 5.13 | 5.12 | 2.37 | 2.43 |
+| 32 threads, `pairs` | 1.44 | 1.55 | 0.70 | 0.70 |
+| 16 producers, 16 consumers | 1.54 | 1.72 | 0.81 | 0.82 |
+
+With one thread the cost is between 1% and 2%. With 8 and 32 threads the differences are similar to the ones between two
+executions of the same version. With one producer and one consumer the results change too much from an execution to
+another to say anything.
+
 ### Throughput by number of threads
 
 These are the values of the chart: every thread puts an element and then consumes one, with no other work (median of 5

@@ -21,6 +21,9 @@ version 2.00.00 - API BREAKING - changes:
     - added lifo_object_stack and lifo_frame: a lifo allocator that destroys the objects when their memory is deallocated
     - in C++20 the raw atomics (raw_atomic.h) are implemented with std::atomic_ref, and support every type for which it is lock-free
     - raw atomics with msvc on x64: fixed the alignment assumed for uint32_t, that was the one of a pointer
+    - conc_heter_queue and conc_function_queue can wait for an element, optionally with a timeout: start_consume, start_reentrant_consume,
+        consume, reentrant_consume, and the functions with the suffixes _for and _until
+    - the default constructor of conc_heter_queue is no more constexpr (it was never usable in a constant expression)
 
 version 1.04.01 - changes:
     - fixed crash when raw_atomic_compare_exchange_strong failed and m_next_ptr was set to 0 (causing move_next called for an empty consume)

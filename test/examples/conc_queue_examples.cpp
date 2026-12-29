@@ -16,6 +16,7 @@
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <thread>
 
 // if assert expands to nothing, some local variable becomes unused
 #if defined(_MSC_VER) && defined(NDEBUG)
@@ -1590,6 +1591,126 @@ namespace density_tests
             //! [conc_heter_queue try_start_reentrant_consume_ example 1]
             (void)bool_1;
             (void)bool_2;
+        }
+        {
+            //! [conc_heter_queue start_consume example 1]
+            struct Stop
+            {
+            };
+            conc_heter_queue<> queue;
+            int                sum = 0;
+
+            std::thread consumer([&] {
+                for (;;)
+                {
+                    auto consume = queue.start_consume(); // waits until there is an element
+                    if (consume.complete_type().is<Stop>())
+                    {
+                        consume.commit();
+                        break;
+                    }
+                    sum += consume.element<int>();
+                    consume.commit();
+                }
+            });
+
+            queue.push(40);
+            queue.push(2);
+            queue.push(Stop{});
+            consumer.join();
+            assert(sum == 42);
+            //! [conc_heter_queue start_consume example 1]
+        }
+        {
+            //! [conc_heter_queue try_start_consume_for example 1]
+            conc_heter_queue<> queue;
+
+            auto consume_1 = queue.try_start_consume_for(std::chrono::milliseconds(1));
+            assert(!consume_1); // no element in a millisecond
+
+            queue.push(42);
+
+            auto consume_2 = queue.try_start_consume_for(std::chrono::milliseconds(1));
+            assert(consume_2 && consume_2.element<int>() == 42);
+            consume_2.commit();
+            //! [conc_heter_queue try_start_consume_for example 1]
+        }
+        {
+            //! [conc_heter_queue try_start_consume_until example 1]
+            conc_heter_queue<> queue;
+            queue.push(20);
+            queue.push(22);
+
+            // consumes all the elements that arrive in the next 5 milliseconds
+            auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
+            int        sum      = 0;
+            while (auto consume = queue.try_start_consume_until(deadline))
+            {
+                sum += consume.element<int>();
+                consume.commit();
+            }
+            assert(sum == 42);
+            //! [conc_heter_queue try_start_consume_until example 1]
+        }
+        {
+            //! [conc_heter_queue start_reentrant_consume example 1]
+            struct Stop
+            {
+            };
+            conc_heter_queue<> queue;
+            int                sum = 0;
+
+            std::thread consumer([&] {
+                for (;;)
+                {
+                    auto consume = queue.start_reentrant_consume(); // waits until there is an element
+                    if (consume.complete_type().is<Stop>())
+                    {
+                        consume.commit();
+                        break;
+                    }
+                    sum += consume.element<int>();
+                    consume.commit();
+                }
+            });
+
+            queue.push(40);
+            queue.push(2);
+            queue.push(Stop{});
+            consumer.join();
+            assert(sum == 42);
+            //! [conc_heter_queue start_reentrant_consume example 1]
+        }
+        {
+            //! [conc_heter_queue try_start_reentrant_consume_for example 1]
+            conc_heter_queue<> queue;
+
+            auto consume_1 = queue.try_start_reentrant_consume_for(std::chrono::milliseconds(1));
+            assert(!consume_1); // no element in a millisecond
+
+            queue.push(42);
+
+            auto consume_2 = queue.try_start_reentrant_consume_for(std::chrono::milliseconds(1));
+            assert(consume_2 && consume_2.element<int>() == 42);
+            consume_2.commit();
+            //! [conc_heter_queue try_start_reentrant_consume_for example 1]
+        }
+        {
+            //! [conc_heter_queue try_start_reentrant_consume_until example 1]
+            conc_heter_queue<> queue;
+            queue.push(20);
+            queue.push(22);
+
+            // consumes all the elements that arrive in the next 5 milliseconds
+            auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
+            int        sum      = 0;
+            while (auto consume = queue.try_start_reentrant_consume_until(deadline))
+            {
+                sum += consume.element<int>();
+                consume.commit();
+            }
+            assert(sum == 42);
+            //! [conc_heter_queue try_start_reentrant_consume_until example 1]
         }
 
         // this samples uses std::cout and std::cin

@@ -106,6 +106,7 @@ add_executable(density_test
 	test/tests/type_fetaures_tests.cpp
 	test/tests/aligned_allocation_tests.cpp
 	test/tests/conc_heter_queue_regression_tests.cpp
+	test/tests/conc_queue_wait_tests.cpp
 	test/tests/lf_heter_queue_regression_tests.cpp
 	test/tests/raw_atomic_tests.cpp
 	test/tests/user_data_stack.cpp
