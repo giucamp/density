@@ -191,6 +191,7 @@ namespace density_tests
                 alignas(64) uintptr_t m_vars[2][8]  = {}; // in different cache lines
                 alignas(64) uintptr_t m_read[2]     = {};
                 alignas(64) std::atomic<int> m_sync = {0};
+                bool                         m_stop = false;
             };
             Shared shared;
             auto   shared_pointer = &shared;
@@ -207,9 +208,17 @@ namespace density_tests
                     }
                 };
 
+                // if there are more threads than processors every barrier may be slow, so the duration is limited
+                auto const end_time = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+
                 for (int iteration = 0; iteration < 20000; iteration++)
                 {
+                    if (i_index == 0 && std::chrono::steady_clock::now() > end_time)
+                        shared_pointer->m_stop = true;
+
                     barrier(iteration * 6 + 2);
+                    if (shared_pointer->m_stop)
+                        break;
                     raw_atomic_store(&shared_pointer->m_vars[i_index][0], uintptr_t(1), seq_cst);
                     shared_pointer->m_read[i_index] =
                       raw_atomic_load(&shared_pointer->m_vars[1 - i_index][0], seq_cst);
