@@ -296,7 +296,7 @@ namespace density
       uint32_t const *  i_atomic,
       std::memory_order i_memory_order = std::memory_order_seq_cst) noexcept
     {
-        DENSITY_ASSUME_ALIGNED((void *)i_atomic, alignof(decltype(i_atomic)));
+        DENSITY_ASSUME_ALIGNED((void *)i_atomic, alignof(uint32_t));
 
         switch (i_memory_order)
         {
@@ -321,7 +321,7 @@ namespace density
       uint64_t const *  i_atomic,
       std::memory_order i_memory_order = std::memory_order_seq_cst) noexcept
     {
-        DENSITY_ASSUME_ALIGNED((void *)i_atomic, alignof(decltype(i_atomic)));
+        DENSITY_ASSUME_ALIGNED((void *)i_atomic, alignof(uint64_t));
 
         switch (i_memory_order)
         {
@@ -347,7 +347,7 @@ namespace density
       uint32_t          i_value,
       std::memory_order i_memory_order = std::memory_order_seq_cst) noexcept
     {
-        DENSITY_ASSUME_ALIGNED((void *)i_atomic, alignof(decltype(i_atomic)));
+        DENSITY_ASSUME_ALIGNED((void *)i_atomic, alignof(uint32_t));
 
         switch (i_memory_order)
         {
@@ -375,7 +375,7 @@ namespace density
       uint64_t          i_value,
       std::memory_order i_memory_order = std::memory_order_seq_cst) noexcept
     {
-        DENSITY_ASSUME_ALIGNED((void *)i_atomic, alignof(decltype(i_atomic)));
+        DENSITY_ASSUME_ALIGNED((void *)i_atomic, alignof(uint64_t));
 
         switch (i_memory_order)
         {
@@ -406,7 +406,7 @@ namespace density
       std::memory_order i_success,
       std::memory_order i_failure) noexcept
     {
-        DENSITY_ASSUME_ALIGNED((void *)i_atomic, alignof(decltype(i_atomic)));
+        DENSITY_ASSUME_ALIGNED((void *)i_atomic, alignof(uint32_t));
         (void)i_success;
         (void)i_failure;
         long const prev_val = _InterlockedCompareExchange(
@@ -430,7 +430,7 @@ namespace density
       std::memory_order i_success,
       std::memory_order i_failure) noexcept
     {
-        DENSITY_ASSUME_ALIGNED((void *)i_atomic, alignof(decltype(i_atomic)));
+        DENSITY_ASSUME_ALIGNED((void *)i_atomic, alignof(uint64_t));
         (void)i_success;
         (void)i_failure;
         long long const prev_val = _InterlockedCompareExchange64(
