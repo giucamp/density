@@ -17,14 +17,19 @@ add_executable(density_bench
     tests/single_thread_tests.cpp
     main.cpp )
 
+# compares the concurrent queues, see the comment in the source file
+add_executable(queue_contention_bench queue_contention_bench.cpp)
+
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 	MESSAGE( STATUS "will compile with clang")
 	set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++11")
-	TARGET_LINK_LIBRARIES(density_bench pthread)	
+	TARGET_LINK_LIBRARIES(density_bench pthread)
+	TARGET_LINK_LIBRARIES(queue_contention_bench pthread)
 elseif ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU")
 	MESSAGE( STATUS "will compile with g++")
 	set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++11")
 	TARGET_LINK_LIBRARIES(density_bench pthread)
+	TARGET_LINK_LIBRARIES(queue_contention_bench pthread)
 elseif ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "MSVC")
 	MESSAGE( STATUS "will compile with msvc")
 	add_compile_options(/bigobj)
